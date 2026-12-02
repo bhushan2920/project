@@ -111,16 +111,18 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
   onTournamentsChanged: () => Promise<void> | void; onSelect: (id: string) => void
 }) {
   const dlg = useDialog()
-  const [form, setForm] = useState({ name: "", season: "", status: "active", copyFrom: "" })
-  const [edit, setEdit] = useState<{ id: string; name: string; season: string } | null>(null)
+  const [form, setForm] = useState({ name: "", season: "", status: "active", copyFrom: "", logo: "" })
+  const [edit, setEdit] = useState<{ id: string; name: string; season: string; logo: string } | null>(null)
+  const validLogo = (u: string) => !u.trim() || /^https?:\/\/\S+$/i.test(u.trim())
 
   /** Creates the tournament and, if chosen, copies every team and player from another tournament. */
   const create = async (e: FormEvent) => {
     e.preventDefault()
     setBusy(true); setMessage(null)
     try {
+      if (!validLogo(form.logo)) throw new Error("The logo must be a web address starting with http:// or https://")
       const { data: t, error } = await supabase!.from("tournaments")
-        .insert({ name: form.name.trim(), season: form.season.trim() || null, status: form.status }).select("id").single()
+        .insert({ name: form.name.trim(), season: form.season.trim() || null, status: form.status, ...(form.logo.trim() ? { logo_url: form.logo.trim() } : {}) }).select("id").single()
       if (error) throw new Error(/relation .*tournaments/.test(error.message) ? "Run supabase/automation.sql in Supabase first — it adds tournaments." : error.message)
       let copied = ""
       if (form.copyFrom) {
@@ -140,7 +142,7 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
         }
       }
       setMessage({ kind: "ok", text: `Tournament “${form.name.trim()}” created${copied}. It is now selected — add teams and schedule matches.` })
-      setForm({ name: "", season: "", status: "active", copyFrom: "" })
+      setForm({ name: "", season: "", status: "active", copyFrom: "", logo: "" })
       await onTournamentsChanged(); onSelect(t.id)
     } catch (err) {
       setMessage({ kind: "error", text: err instanceof Error ? err.message : String(err) })
@@ -156,6 +158,7 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
         <label className="span-2">Tournament name<input required maxLength={80} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="e.g. BPHT Premier League 2026"/></label>
         <label>Season <span className="optional">(optional)</span><input maxLength={20} value={form.season} onChange={e => setForm({ ...form, season: e.target.value })} placeholder="2026"/></label>
         <label>Status<select value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+        <label className="span-2">Logo image URL <span className="optional">(optional)</span><span className="logo-input">{form.logo.trim() && validLogo(form.logo) && <img src={form.logo.trim()} alt="Logo preview"/>}<input type="url" value={form.logo} onChange={e => setForm({ ...form, logo: e.target.value })} placeholder="https://…/logo.png"/></span></label>
         <label className="span-2">Copy teams & players from <span className="optional">(optional)</span><select value={form.copyFrom} onChange={e => setForm({ ...form, copyFrom: e.target.value })}><option value="">Start empty</option>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
       </div>
       <button className="btn-primary" disabled={busy}>Create tournament</button>
@@ -165,17 +168,19 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
       {tournaments.length === 0 && <p className="muted">No tournaments yet. Create the first one above.</p>}
       {tournaments.map(t => <section className={`admin-card tournament-item ${t.id === currentId ? "is-current" : ""}`} key={t.id}>
         {edit?.id === t.id
-          ? <form className="inline-edit grow" onSubmit={async e => { e.preventDefault(); if (await run("Tournament updated", () => supabase!.from("tournaments").update({ name: edit.name.trim(), season: edit.season.trim() || null }).eq("id", t.id))) { setEdit(null); await refresh() } }}>
+          ? <form className="inline-edit grow" onSubmit={async e => { e.preventDefault(); if (!validLogo(edit.logo)) { setMessage({ kind: "error", text: "The logo must be a web address starting with http:// or https://" }); return } if (await run("Tournament updated", () => supabase!.from("tournaments").update({ name: edit.name.trim(), season: edit.season.trim() || null, logo_url: edit.logo.trim() || null }).eq("id", t.id))) { setEdit(null); await refresh() } }}>
               <input required value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} aria-label="Tournament name"/>
               <input className="short-input" value={edit.season} onChange={e => setEdit({ ...edit, season: e.target.value })} aria-label="Season" placeholder="Season"/>
+              <input type="url" value={edit.logo} onChange={e => setEdit({ ...edit, logo: e.target.value })} aria-label="Logo image URL" placeholder="Logo URL (optional)"/>
               <button className="icon-btn ok" disabled={busy} aria-label="Save"><Check size={16}/></button>
               <button type="button" className="icon-btn" onClick={() => setEdit(null)} aria-label="Cancel"><X size={16}/></button>
             </form>
           : <>
+              {t.logo_url ? <img className="t-logo" src={t.logo_url} alt=""/> : <span className="t-logo t-logo-empty"><Trophy size={16}/></span>}
               <span className="grow"><b>{t.name}{t.id === currentId && <em className="tag">Selected</em>}</b><small className="muted">{t.season ? `Season ${t.season} · ` : ""}created {new Date(t.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</small></span>
               <select aria-label="Status" value={t.status} disabled={busy} onChange={async e => { if (await run(`${t.name} is now ${e.target.value}`, () => supabase!.from("tournaments").update({ status: e.target.value }).eq("id", t.id))) await refresh() }}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
               {t.id !== currentId && <button className="btn-ghost" onClick={() => onSelect(t.id)}>Open</button>}
-              <button className="icon-btn" onClick={() => setEdit({ id: t.id, name: t.name, season: t.season ?? "" })} aria-label={`Edit ${t.name}`}><Pencil size={16}/></button>
+              <button className="icon-btn" onClick={() => setEdit({ id: t.id, name: t.name, season: t.season ?? "", logo: t.logo_url ?? "" })} aria-label={`Edit ${t.name}`}><Pencil size={16}/></button>
               <button className="icon-btn danger" disabled={busy} aria-label={`Delete ${t.name}`} onClick={async () => {
                 if (!(await dlg.confirm({ title: `Delete “${t.name}”?`, message: "Only an empty tournament (no teams and no matches) can be deleted. This cannot be undone.", confirmLabel: "Delete tournament", tone: "danger" }))) return
                 const ok = await run(`${t.name} deleted`, async () => {

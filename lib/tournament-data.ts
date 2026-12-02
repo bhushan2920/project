@@ -54,14 +54,16 @@ function liveNote(m: any, current: any, inns: any[], teamsById: Map<string, { na
   return `${bat} batting · 1st innings · RR ${rr}`
 }
 
-export type Tournament = { id: string; name: string; season: string | null; status: "upcoming" | "active" | "completed"; created_at: string }
+export type Tournament = { id: string; name: string; season: string | null; status: "upcoming" | "active" | "completed"; created_at: string; logo_url?: string | null }
 
 /** All tournaments, newest first. Returns [] if the tournaments table does not exist yet (automation.sql not run). */
 export async function fetchTournaments(): Promise<Tournament[]> {
   if (!supabase) return []
-  const { data, error } = await supabase.from("tournaments").select("id,name,season,status,created_at").order("created_at", { ascending: false })
-  if (error) { if (!/tournaments/.test(error.message)) console.error(error.message); return [] }
-  return data as Tournament[]
+  let res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url").order("created_at", { ascending: false })
+  // logo_url column missing (latest automation.sql not run yet): load without it
+  if (res.error && /logo_url/.test(res.error.message)) res = await supabase.from("tournaments").select("id,name,season,status,created_at").order("created_at", { ascending: false }) as typeof res
+  if (res.error) { if (!/tournaments/.test(res.error.message)) console.error(res.error.message); return [] }
+  return res.data as Tournament[]
 }
 
 /** Everything the dashboard shows, limited to one tournament (or everything when tournamentId is null). */

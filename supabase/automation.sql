@@ -49,9 +49,16 @@ create policy tournaments_read_all on public.tournaments for select using (true)
 drop policy if exists tournaments_admin_write on public.tournaments;
 create policy tournaments_admin_write on public.tournaments for all to authenticated using (public.is_admin()) with check (public.is_admin());
 
+-- optional logo per tournament (image URL)
+alter table public.tournaments add column if not exists logo_url text;
+
 -- first tournament holds everything that already exists (only created when there are none yet)
 insert into public.tournaments (name, season)
 select 'BPHT Tournament', '2025-26' where not exists (select 1 from public.tournaments);
+
+-- BPHT keeps the eLabAssist logo that used to be the app logo
+update public.tournaments set logo_url = 'https://hebbkx1anhila5yf.public.blob.vercel-storage.com/image-EfOzwOrClBmNJ08Gtp8GHdarIOcNIy.png'
+  where name = 'BPHT Tournament' and logo_url is null;
 
 alter table public.teams add column if not exists tournament_id uuid references public.tournaments(id) on delete restrict;
 alter table public.matches add column if not exists tournament_id uuid references public.tournaments(id) on delete restrict;
