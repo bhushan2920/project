@@ -11,6 +11,7 @@ const HOW: Record<string, string> = {
  * "4", "1wd", "2nb", "W", and when a wicket falls on a ball that also scored, both: "1nb+W", "1+W".
  */
 export function ballLabel(b: BallLike) {
+  if (b.extra_type === "retired") return "Ret"
   const runs = b.runs_off_bat + b.extra_runs
   const base = `${runs}${SUFFIX[b.extra_type] ?? ""}`
   if (!b.wicket_type) return base
@@ -19,6 +20,7 @@ export function ballLabel(b: BallLike) {
 
 /** Longer description for tooltips: "No-ball + 1 run, run out". */
 export function ballDescription(b: BallLike) {
+  if (b.extra_type === "retired") return "Retired out (between deliveries, not a ball)"
   const parts: string[] = []
   if (b.extra_type === "wide") parts.push(b.extra_runs > 1 ? `Wide + ${b.extra_runs - 1} run${b.extra_runs - 1 === 1 ? "" : "s"}` : "Wide")
   else if (b.extra_type === "noball") parts.push(b.runs_off_bat ? `No-ball + ${b.runs_off_bat} off the bat` : "No-ball")

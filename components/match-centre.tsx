@@ -13,7 +13,7 @@ type Inn = 1 | 2 | 3 | 4
 type Ball = { id: number; innings: Inn; over_no: number; ball_no: number; striker_id: string; non_striker_id: string; bowler_id: string; runs_off_bat: number; extra_type: string; extra_runs: number; wicket_type: string | null; player_out_id: string | null; fielder_id: string | null }
 type View = "Scorecard" | "Squads" | "Overs"
 
-const legal = (b: Ball) => b.extra_type !== "wide" && b.extra_type !== "noball"
+const legal = (b: Ball) => b.extra_type !== "wide" && b.extra_type !== "noball" && b.extra_type !== "retired"
 const ov = (n: number) => `${Math.floor(n / 6)}.${n % 6}`
 const label = ballLabel
 
@@ -72,7 +72,7 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
       const faced = list.filter(b => b.striker_id === id)
       const out = list.find(b => b.player_out_id === id)
       const runs = faced.reduce((s, b) => s + b.runs_off_bat, 0)
-      const bf = faced.filter(b => b.extra_type !== "wide").length
+      const bf = faced.filter(b => b.extra_type !== "wide" && b.extra_type !== "retired").length
       let how = "not out"
       if (out) {
         const bw = name(out.bowler_id), f = name(out.fielder_id)

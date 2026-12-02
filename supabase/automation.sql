@@ -11,6 +11,7 @@
 -- 5) Every ball is validated by the database (cricket rules below); over/ball numbers are set server-side.
 -- 6) Correct stats: bowler runs exclude byes/leg-byes, boundaries off no-balls count, NRR uses real all-out.
 -- 7) Optional free-text umpire on each match.
+-- 8) Retired out is recorded between deliveries (extra_type 'retired'): it never counts as a ball.
 
 begin;
 
@@ -22,6 +23,9 @@ alter table public.matches add constraint matches_tie_resolution_check check (ti
 -- innings 3 and 4 are the super over
 alter table public.balls drop constraint if exists balls_innings_check;
 alter table public.balls add constraint balls_innings_check check (innings between 1 and 4);
+-- 'retired' = a batter retiring between deliveries: not a ball, no runs (stored with wicket_type retired_out)
+alter table public.balls drop constraint if exists balls_extra_type_check;
+alter table public.balls add constraint balls_extra_type_check check (extra_type in ('none','wide','noball','bye','legbye','retired'));
 
 -- ---------- helpers ----------
 -- Team batting in an innings: 1 = batting_first, 2 = other side, 3 (super over) = side that batted 2nd, 4 = batting_first.
@@ -50,7 +54,7 @@ declare
   bat uuid; fld uuid;
   legal_now int; wkts_now int; runs_now int; quota int; all_out int;
   rp int; lp int; wp int; quota_p int; all_out_p int;
-  is_legal boolean := new.extra_type not in ('wide','noball');
+  is_legal boolean := new.extra_type not in ('wide','noball','retired');
   prev_bowler uuid;
   bowler_max int; bowler_used int;
 begin
@@ -69,7 +73,7 @@ begin
     raise exception 'A later innings has started; this innings can no longer be changed.';
   end if;
   if new.innings > 1 then
-    select coalesce(sum(runs_off_bat + extra_runs),0), count(*) filter (where extra_type not in ('wide','noball')), count(*) filter (where wicket_type is not null)
+    select coalesce(sum(runs_off_bat + extra_runs),0), count(*) filter (where extra_type not in ('wide','noball','retired')), count(*) filter (where wicket_type is not null)
       into rp, lp, wp from public.balls where match_id = new.match_id and innings = new.innings - 1;
     select l.quota, l.all_out into quota_p, all_out_p from public.innings_limits(new.match_id, (new.innings - 1)::smallint) l;
     if not (lp >= quota_p or wp >= all_out_p) then
@@ -78,7 +82,7 @@ begin
   end if;
 
   -- this innings still open?
-  select count(*) filter (where extra_type not in ('wide','noball')), count(*) filter (where wicket_type is not null), coalesce(sum(runs_off_bat + extra_runs),0)
+  select count(*) filter (where extra_type not in ('wide','noball','retired')), count(*) filter (where wicket_type is not null), coalesce(sum(runs_off_bat + extra_runs),0)
     into legal_now, wkts_now, runs_now from public.balls where match_id = new.match_id and innings = new.innings;
   select l.quota, l.all_out into quota, all_out from public.innings_limits(new.match_id, new.innings) l;
   if legal_now >= quota then raise exception 'All overs have been bowled in this innings.'; end if;
@@ -103,13 +107,13 @@ begin
   -- (kept in a variable: a CASE ... THEN inside an IF condition confuses the PL/pgSQL parser)
   bowler_max := case when new.innings > 2 then 6 else m.max_overs_per_bowler * 6 end;
   select count(*) into bowler_used from public.balls where match_id = new.match_id and innings = new.innings
-    and bowler_id = new.bowler_id and extra_type not in ('wide','noball');
+    and bowler_id = new.bowler_id and extra_type not in ('wide','noball','retired');
   if is_legal and bowler_used >= bowler_max then
     raise exception 'This bowler has already bowled the maximum overs.';
   end if;
-  if legal_now > 0 and legal_now % 6 = 0 then
+  if legal_now > 0 and legal_now % 6 = 0 and new.extra_type <> 'retired' then
     select bowler_id into prev_bowler from public.balls where match_id = new.match_id and innings = new.innings
-      and extra_type not in ('wide','noball') order by id desc limit 1;
+      and extra_type not in ('wide','noball','retired') order by id desc limit 1;
     if prev_bowler = new.bowler_id then raise exception 'A bowler cannot bowl two overs in a row.'; end if;
   end if;
 
@@ -119,6 +123,12 @@ begin
   if new.extra_type = 'noball' and new.extra_runs < 1 then raise exception 'A no-ball gives at least 1 extra.'; end if;
   if new.extra_type in ('bye','legbye') and (new.runs_off_bat <> 0 or new.extra_runs < 1) then raise exception 'Byes / leg-byes need at least 1 run and none off the bat.'; end if;
   if new.runs_off_bat > 7 or new.extra_runs > 8 then raise exception 'Too many runs for one ball.'; end if;
+  if new.extra_type = 'retired' and (new.wicket_type is distinct from 'retired_out' or new.runs_off_bat <> 0 or new.extra_runs <> 0 or new.fielder_id is not null) then
+    raise exception 'A retirement records only the retired batter: no runs, no fielder.';
+  end if;
+  if new.wicket_type = 'retired_out' and new.extra_type <> 'retired' then
+    raise exception 'Retired out is not a delivery. Record it as a retirement (it does not count as a ball).';
+  end if;
 
   -- wickets
   if new.wicket_type is not null then
@@ -126,11 +136,11 @@ begin
     if new.wicket_type in ('bowled','caught','lbw','stumped','hit_wicket') and new.player_out_id <> new.striker_id then
       raise exception 'Only the striker can be out %.', replace(new.wicket_type, '_', ' ');
     end if;
-    if new.extra_type = 'noball' and new.wicket_type not in ('run_out','obstructing_field','retired_out') then
-      raise exception 'Off a no-ball a batter can only be run out (or obstructing / retired).';
+    if new.extra_type = 'noball' and new.wicket_type not in ('run_out','obstructing_field') then
+      raise exception 'Off a no-ball a batter can only be run out (or obstructing the field).';
     end if;
-    if new.extra_type = 'wide' and new.wicket_type not in ('stumped','run_out','hit_wicket','obstructing_field','retired_out') then
-      raise exception 'Off a wide a batter can only be stumped, run out, hit wicket, obstructing or retired.';
+    if new.extra_type = 'wide' and new.wicket_type not in ('stumped','run_out','hit_wicket','obstructing_field') then
+      raise exception 'Off a wide a batter can only be stumped, run out, hit wicket or obstructing the field.';
     end if;
     if new.wicket_type in ('caught','stumped') and new.fielder_id is null then
       raise exception '% needs the fielder (catch credit / keeper).', initcap(new.wicket_type);
@@ -156,7 +166,7 @@ returns void language sql security definer set search_path = ''
 as $$
   with seq as (
     select id,
-           coalesce(sum(case when extra_type in ('wide','noball') then 0 else 1 end)
+           coalesce(sum(case when extra_type in ('wide','noball','retired') then 0 else 1 end)
              over (order by id rows between unbounded preceding and 1 preceding), 0) as legal_before
     from public.balls where match_id = p_match_id and innings = p_innings
   )
@@ -185,7 +195,7 @@ begin
 
   select coalesce(sum(runs_off_bat + extra_runs), 0) into r1 from public.balls where match_id = p_match_id and innings = 1;
   select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null),
-         count(*) filter (where extra_type not in ('wide','noball')), count(*)
+         count(*) filter (where extra_type not in ('wide','noball','retired')), count(*)
     into r2, w2, l2, n2 from public.balls where match_id = p_match_id and innings = 2;
   select l.all_out into all_out from public.innings_limits(p_match_id, 2::smallint) l;
   main_done := n2 > 0 and (r2 > r1 or l2 >= m.overs * 6 or w2 >= all_out);
@@ -195,7 +205,7 @@ begin
     select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null)
       into r3, w3 from public.balls where match_id = p_match_id and innings = 3;
     select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null),
-           count(*) filter (where extra_type not in ('wide','noball')), count(*)
+           count(*) filter (where extra_type not in ('wide','noball','retired')), count(*)
       into r4, w4, l4, n4 from public.balls where match_id = p_match_id and innings = 4;
     done := n4 > 0 and (r4 > r3 or l4 >= 6 or w4 >= 2);
     if done then
@@ -328,12 +338,25 @@ create or replace function public.auto_start_matches()
 returns void language sql security definer set search_path = ''
 as $$ update public.matches set status = 'live' where status = 'upcoming' and scheduled_at <= now() $$;
 
+-- ---------- one-time fix: retirements saved earlier as a normal ball ----------
+do $fix$
+declare r record;
+begin
+  for r in
+    update public.balls set extra_type = 'retired', runs_off_bat = 0, extra_runs = 0, fielder_id = null
+    where wicket_type = 'retired_out' and extra_type <> 'retired'
+    returning match_id, innings
+  loop
+    perform public.renumber_innings(r.match_id, r.innings);
+  end loop;
+end $fix$;
+
 -- ---------- stats views (same columns as before; super over excluded) ----------
 create or replace view public.innings_totals with (security_invoker=true) as
 select m.id match_id, b.innings,
        case when b.innings in (1,4) then m.batting_first else case when m.batting_first=m.team_a then m.team_b else m.team_a end end batting_team,
        coalesce(sum(b.runs_off_bat+b.extra_runs),0)::bigint runs,
-       count(*) filter(where b.extra_type not in ('wide','noball'))::integer legal_balls,
+       count(*) filter(where b.extra_type not in ('wide','noball','retired'))::integer legal_balls,
        count(*) filter(where b.wicket_type is not null)::integer wickets
 from public.matches m left join public.balls b on b.match_id=m.id
 group by m.id,b.innings,m.batting_first,m.team_a,m.team_b;
@@ -372,8 +395,8 @@ select * from aggregates;
 create or replace view public.batting_stats with (security_invoker=true) as
 select p.id player_id,p.name player_name,t.id team_id,t.name team_name,
  coalesce(sum(b.runs_off_bat),0)::integer runs,
- count(b.id) filter(where b.extra_type <> 'wide')::integer balls_faced,
- case when count(b.id) filter(where b.extra_type <> 'wide')=0 then 0 else round(sum(b.runs_off_bat)*100.0/count(b.id) filter(where b.extra_type <> 'wide'),2) end strike_rate,
+ count(b.id) filter(where b.extra_type not in ('wide','retired'))::integer balls_faced,
+ case when count(b.id) filter(where b.extra_type not in ('wide','retired'))=0 then 0 else round(sum(b.runs_off_bat)*100.0/count(b.id) filter(where b.extra_type not in ('wide','retired')),2) end strike_rate,
  count(b.id) filter(where b.runs_off_bat=4 and b.extra_type in ('none','noball'))::integer fours,
  count(b.id) filter(where b.runs_off_bat=6 and b.extra_type in ('none','noball'))::integer sixes,
  coalesce((select max(s.score) from (select sum(b2.runs_off_bat) score from public.balls b2 where b2.striker_id=p.id and b2.innings <= 2 group by b2.match_id,b2.innings) s),0)::integer highest_score
@@ -383,11 +406,11 @@ group by p.id,p.name,t.id,t.name;
 create or replace view public.bowling_stats with (security_invoker=true) as
 select p.id player_id,p.name player_name,t.id team_id,t.name team_name,
  count(b.id) filter(where b.wicket_type is not null and b.wicket_type not in('run_out','retired_out','obstructing_field'))::integer wickets,
- count(b.id) filter(where b.extra_type not in('wide','noball'))::integer legal_balls,
+ count(b.id) filter(where b.extra_type not in('wide','noball','retired'))::integer legal_balls,
  -- byes and leg-byes are not charged to the bowler
  coalesce(sum(b.runs_off_bat + case when b.extra_type in ('bye','legbye') then 0 else b.extra_runs end),0)::integer runs_conceded,
- case when count(b.id) filter(where b.extra_type not in('wide','noball'))=0 then 0 else
-   round(sum(b.runs_off_bat + case when b.extra_type in ('bye','legbye') then 0 else b.extra_runs end)*6.0/count(b.id) filter(where b.extra_type not in('wide','noball')),2) end economy
+ case when count(b.id) filter(where b.extra_type not in('wide','noball','retired'))=0 then 0 else
+   round(sum(b.runs_off_bat + case when b.extra_type in ('bye','legbye') then 0 else b.extra_runs end)*6.0/count(b.id) filter(where b.extra_type not in('wide','noball','retired')),2) end economy
 from public.players p join public.teams t on t.id=p.team_id left join public.balls b on b.bowler_id=p.id and b.innings <= 2
 group by p.id,p.name,t.id,t.name;
 

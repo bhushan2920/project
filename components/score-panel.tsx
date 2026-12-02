@@ -17,7 +17,7 @@ type Match = {
 type Inn = 1 | 2 | 3 | 4
 const INN_LABEL: Record<Inn, string> = { 1: "1st innings", 2: "2nd innings", 3: "Super over 1", 4: "Super over 2" }
 const MATCH_COLS = "id,team_a,team_b,scheduled_at,overs,max_overs_per_bowler,stage,status,toss_winner,batting_first,winner_team_id,result_note"
-type ExtraType = "none" | "wide" | "noball" | "bye" | "legbye"
+type ExtraType = "none" | "wide" | "noball" | "bye" | "legbye" | "retired" // retired = event between deliveries, not a ball
 type WicketType = "bowled" | "caught" | "lbw" | "run_out" | "stumped" | "hit_wicket" | "retired_out" | "obstructing_field"
 type Ball = {
   id: number; match_id: string; innings: Inn; over_no: number; ball_no: number
@@ -26,24 +26,26 @@ type Ball = {
   wicket_type: WicketType | null; player_out_id: string | null; fielder_id: string | null
 }
 
-const EXTRAS: [ExtraType, string][] = [["none", "Normal"], ["wide", "Wide"], ["noball", "No-ball"], ["bye", "Bye"], ["legbye", "Leg-bye"]]
+const EXTRAS: [Exclude<ExtraType, "retired">, string][] = [["none", "Normal"], ["wide", "Wide"], ["noball", "No-ball"], ["bye", "Bye"], ["legbye", "Leg-bye"]]
 const WICKETS: [WicketType, string][] = [["bowled", "Bowled"], ["caught", "Caught"], ["lbw", "LBW"], ["run_out", "Run out"], ["stumped", "Stumped"], ["hit_wicket", "Hit wicket"], ["retired_out", "Retired out"], ["obstructing_field", "Obstructing"]]
 const NEEDS_FIELDER: WicketType[] = ["caught", "run_out", "stumped"]
 /** Same rules as the database trigger (supabase/automation.sql). */
 const WICKETS_FOR: Record<ExtraType, WicketType[]> = {
-  none: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "retired_out", "obstructing_field"],
-  bye: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "retired_out", "obstructing_field"],
-  legbye: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "retired_out", "obstructing_field"],
-  wide: ["stumped", "run_out", "hit_wicket", "obstructing_field", "retired_out"],
-  noball: ["run_out", "obstructing_field", "retired_out"],
+  // retired out only from "Normal": it is then saved as a retirement (not a ball), never as a delivery
+  none: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field", "retired_out"],
+  bye: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field"],
+  legbye: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field"],
+  wide: ["stumped", "run_out", "hit_wicket", "obstructing_field"],
+  noball: ["run_out", "obstructing_field"],
+  retired: ["retired_out"],
 }
 const STRIKER_ONLY: WicketType[] = ["bowled", "caught", "lbw", "stumped", "hit_wicket"]
 
-const isLegal = (b: Pick<Ball, "extra_type">) => b.extra_type !== "wide" && b.extra_type !== "noball"
+const isLegal = (b: Pick<Ball, "extra_type">) => b.extra_type !== "wide" && b.extra_type !== "noball" && b.extra_type !== "retired"
 const overs = (legal: number) => `${Math.floor(legal / 6)}.${legal % 6}`
 /** Runs the batters physically ran (decides strike rotation). */
 const runsRan = (b: Pick<Ball, "extra_type" | "runs_off_bat" | "extra_runs">) =>
-  b.extra_type === "wide" || b.extra_type === "noball" ? (b.extra_type === "wide" ? b.extra_runs - 1 : b.runs_off_bat) : b.extra_type === "none" ? b.runs_off_bat : b.extra_runs
+  b.extra_type === "retired" ? 0 : b.extra_type === "wide" || b.extra_type === "noball" ? (b.extra_type === "wide" ? b.extra_runs - 1 : b.runs_off_bat) : b.extra_type === "none" ? b.runs_off_bat : b.extra_runs
 
 
 /** Who is on strike / bowling after a ball, using standard rotation rules. */
@@ -179,28 +181,38 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   /* ---------- actions ---------- */
   const record = async (runs: number) => {
     if (!match || !battingTeam) return
-    if (!striker || !nonStriker || !bowler) return setError("Pick the striker, non-striker and bowler first.")
+    const retiring = wicket === "retired_out"
+    // a retirement is not a delivery: it needs the two batters, and reuses the current/last bowler
+    const bowlerId = bowler || (retiring ? (lastLegal?.bowler_id ?? inningsBalls[inningsBalls.length - 1]?.bowler_id ?? fieldingSquad[0]?.id ?? "") : "")
+    if (!striker || !nonStriker || !bowlerId) return setError(retiring ? "Pick both batters first." : "Pick the striker, non-striker and bowler first.")
     if (striker === nonStriker) return setError("Striker and non-striker must be different players.")
     if (wicket && !outId) return setError("Choose which batter is out.")
     if (wicket && !WICKETS_FOR[extra].includes(wicket)) return setError(`A batter cannot be ${WICKETS.find(w => w[0] === wicket)?.[1].toLowerCase()} off a ${EXTRAS.find(e => e[0] === extra)?.[1].toLowerCase()}.`)
     if (wicket && STRIKER_ONLY.includes(wicket) && outId !== striker) return setError("Only the striker can be out that way.")
     if ((extra === "bye" || extra === "legbye") && runs === 0) return setError("Byes / leg-byes need at least 1 run.")
-    if (bowlerLegal(bowler) >= bowlerMax && extra !== "wide" && extra !== "noball") return setError(innings > 2 ? "In a super over a bowler bowls only one over." : "This bowler has bowled the maximum overs.")
+    if (!retiring && bowlerLegal(bowler) >= bowlerMax && extra !== "wide" && extra !== "noball") return setError(innings > 2 ? "In a super over a bowler bowls only one over." : "This bowler has bowled the maximum overs.")
     if ((wicket === "caught" || wicket === "stumped") && !fielder) return setError(wicket === "caught" ? "Choose who took the catch — it counts toward their fielding points." : "Choose the wicket-keeper.")
-    const ball = {
-      match_id: match.id, innings, over_no: Math.floor(cur.legal / 6), ball_no: (cur.legal % 6) + 1,
-      striker_id: striker, non_striker_id: nonStriker, bowler_id: bowler,
-      runs_off_bat: extra === "none" || extra === "noball" ? runs : 0,
-      extra_type: extra,
-      extra_runs: extra === "wide" || extra === "noball" ? 1 + (extra === "wide" ? runs : 0) : extra === "bye" || extra === "legbye" ? runs : 0,
-      wicket_type: wicket, player_out_id: wicket ? outId : null,
-      fielder_id: wicket && NEEDS_FIELDER.includes(wicket) && fielder ? fielder : null,
-    }
+    const ball: Omit<Ball, "id"> = retiring
+      ? {
+          match_id: match.id, innings, over_no: Math.floor(cur.legal / 6), ball_no: (cur.legal % 6) + 1,
+          striker_id: striker, non_striker_id: nonStriker, bowler_id: bowlerId,
+          runs_off_bat: 0, extra_type: "retired", extra_runs: 0,
+          wicket_type: wicket, player_out_id: outId, fielder_id: null,
+        }
+      : {
+          match_id: match.id, innings, over_no: Math.floor(cur.legal / 6), ball_no: (cur.legal % 6) + 1,
+          striker_id: striker, non_striker_id: nonStriker, bowler_id: bowlerId,
+          runs_off_bat: extra === "none" || extra === "noball" ? runs : 0,
+          extra_type: extra,
+          extra_runs: extra === "wide" || extra === "noball" ? 1 + (extra === "wide" ? runs : 0) : extra === "bye" || extra === "legbye" ? runs : 0,
+          wicket_type: wicket, player_out_id: wicket ? outId : null,
+          fielder_id: wicket && NEEDS_FIELDER.includes(wicket) && fielder ? fielder : null,
+        }
     const ok = await run(() => supabase!.from("balls").insert(ball))
     if (!ok) return
     const legalAfter = cur.legal + (isLegal(ball) ? 1 : 0)
     const next = afterBall(ball, legalAfter)
-    setStriker(next.striker); setNonStriker(next.nonStriker); setBowler(next.bowler); resetDraft()
+    setStriker(next.striker); setNonStriker(next.nonStriker); setBowler(retiring ? bowler : next.bowler); resetDraft()
     await loadBalls(match.id); onChanged()
   }
 
@@ -379,8 +391,10 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
           <label>Batter out<select value={outId} onChange={e => setOutId(e.target.value)}><option value="">Select</option>{[striker, nonStriker].filter(Boolean).map(id => <option key={id} value={id} disabled={STRIKER_ONLY.includes(wicket) && id !== striker}>{players.find(p => p.id === id)?.name}{id === striker ? " (striker)" : " (non-striker)"}</option>)}</select></label>
           {needFielder && <label>{wicket === "stumped" ? "Keeper" : wicket === "caught" ? "Caught by (catch point)" : "Fielder (optional)"}<select value={fielder} onChange={e => setFielder(e.target.value)}><option value="">Select</option>{fieldingSquad.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
         </div>}
-        <div className="score-hint">{extra === "wide" ? "Wide: 1 run added automatically. Tap extra runs taken (usually 0)." : extra === "noball" ? "No-ball: 1 run added automatically. Tap runs scored off the bat." : extra === "bye" || extra === "legbye" ? "Tap runs taken as byes." : wicket ? "Tap runs completed before the wicket (usually 0)." : "Tap runs scored off the bat."}</div>
-        <div className="run-pad">{[0, 1, 2, 3, 4, 5, 6].map(n => <button key={n} disabled={busy} className={n === 4 || n === 6 ? "boundary" : ""} onClick={() => record(n)}>{n}</button>)}</div>
+        <div className="score-hint">{wicket === "retired_out" ? "Retired out happens between deliveries — it is NOT a ball and adds no runs. Pick the batter who retired, then save." : extra === "wide" ? "Wide: 1 run added automatically. Tap extra runs taken (usually 0)." : extra === "noball" ? "No-ball: 1 run added automatically. Tap runs scored off the bat." : extra === "bye" || extra === "legbye" ? "Tap runs taken as byes." : wicket ? "Tap runs completed before the wicket (usually 0)." : "Tap runs scored off the bat."}</div>
+        {wicket === "retired_out"
+          ? <button className="btn-primary wide" disabled={busy || !outId} onClick={() => record(0)}>Record retirement (not a ball)</button>
+          : <div className="run-pad">{[0, 1, 2, 3, 4, 5, 6].map(n => <button key={n} disabled={busy} className={n === 4 || n === 6 ? "boundary" : ""} onClick={() => record(n)}>{n}</button>)}</div>}
       </div>
     </>}
 
