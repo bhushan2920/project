@@ -1,0 +1,378 @@
+-- ElabAssist Cricket: automation + rules. Run in Supabase SQL Editor. Safe to rerun (rerun after every update of this file).
+-- 1) Matches go LIVE automatically at their scheduled time (pg_cron, every minute).
+-- 2) A match is COMPLETED automatically when the 2nd innings ends (target reached, overs done, or all out),
+--    with winner + result note. Deleting a ball that "un-ends" the match reopens it.
+-- 3) Ties: the match is marked "Match tied"; the admin chooses
+--      * shared points  -> tie_resolution = 'shared'     (1 point each)
+--      * super over     -> tie_resolution = 'super_over' (innings 3 and 4: 1 over, 2 wickets each;
+--                          the team that batted second bats first). Winner gets 2 points, loser 0.
+--    Super-over runs are NOT counted in net run rate or player stats (standard rule).
+-- 4) start_match(): admins or the match's assigned referees can set toss / batting first and go live.
+-- 5) Every ball is validated by the database (cricket rules below); over/ball numbers are set server-side.
+-- 6) Correct stats: bowler runs exclude byes/leg-byes, boundaries off no-balls count, NRR uses real all-out.
+-- 7) Optional free-text umpire on each match.
+
+begin;
+
+-- ---------- schema additions ----------
+alter table public.matches add column if not exists umpire text;
+alter table public.matches add column if not exists tie_resolution text;
+alter table public.matches drop constraint if exists matches_tie_resolution_check;
+alter table public.matches add constraint matches_tie_resolution_check check (tie_resolution in ('shared','super_over'));
+-- innings 3 and 4 are the super over
+alter table public.balls drop constraint if exists balls_innings_check;
+alter table public.balls add constraint balls_innings_check check (innings between 1 and 4);
+
+-- ---------- helpers ----------
+-- Team batting in an innings: 1 = batting_first, 2 = other side, 3 (super over) = side that batted 2nd, 4 = batting_first.
+create or replace function public.batting_team(p_match_id uuid, p_innings smallint)
+returns uuid language sql stable security definer set search_path = ''
+as $$ select case when p_innings in (1, 4) then m.batting_first
+                  else case when m.batting_first = m.team_a then m.team_b else m.team_a end end
+      from public.matches m where m.id = p_match_id $$;
+
+-- Legal-ball quota and all-out wicket count for an innings (super over: 6 balls, 2 wickets).
+create or replace function public.innings_limits(p_match_id uuid, p_innings smallint, out quota int, out all_out int)
+language sql stable security definer set search_path = ''
+as $$
+  select case when p_innings > 2 then 6 else m.overs * 6 end,
+         case when p_innings > 2 then 2
+              else greatest((select count(*) from public.players p where p.team_id = public.batting_team(p_match_id, p_innings)) - 1, 1)::int end
+  from public.matches m where m.id = p_match_id
+$$;
+
+-- ---------- validate every delivery ----------
+create or replace function public.balls_validate()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+declare
+  m public.matches%rowtype;
+  bat uuid; fld uuid;
+  legal_now int; wkts_now int; runs_now int; quota int; all_out int;
+  rp int; lp int; wp int; quota_p int; all_out_p int;
+  is_legal boolean := new.extra_type not in ('wide','noball');
+  prev_bowler uuid;
+begin
+  select * into m from public.matches where id = new.match_id;
+  if m.status <> 'live' then raise exception 'Match is not live. Start the match first.'; end if;
+  if m.batting_first is null then raise exception 'Set the toss and batting-first team before scoring.'; end if;
+  if new.innings > 2 and m.tie_resolution is distinct from 'super_over' then
+    raise exception 'There is no super over for this match.';
+  end if;
+
+  bat := public.batting_team(new.match_id, new.innings);
+  fld := case when bat = m.team_a then m.team_b else m.team_a end;
+
+  -- innings order: earlier innings must be finished, later ones not started
+  if exists (select 1 from public.balls where match_id = new.match_id and innings > new.innings) then
+    raise exception 'A later innings has started; this innings can no longer be changed.';
+  end if;
+  if new.innings > 1 then
+    select coalesce(sum(runs_off_bat + extra_runs),0), count(*) filter (where extra_type not in ('wide','noball')), count(*) filter (where wicket_type is not null)
+      into rp, lp, wp from public.balls where match_id = new.match_id and innings = new.innings - 1;
+    select l.quota, l.all_out into quota_p, all_out_p from public.innings_limits(new.match_id, (new.innings - 1)::smallint) l;
+    if not (lp >= quota_p or wp >= all_out_p) then
+      raise exception 'The previous innings is not finished yet.';
+    end if;
+  end if;
+
+  -- this innings still open?
+  select count(*) filter (where extra_type not in ('wide','noball')), count(*) filter (where wicket_type is not null), coalesce(sum(runs_off_bat + extra_runs),0)
+    into legal_now, wkts_now, runs_now from public.balls where match_id = new.match_id and innings = new.innings;
+  select l.quota, l.all_out into quota, all_out from public.innings_limits(new.match_id, new.innings) l;
+  if legal_now >= quota then raise exception 'All overs have been bowled in this innings.'; end if;
+  if wkts_now >= all_out then raise exception 'The batting side is all out.'; end if;
+  if new.innings in (2, 4) and runs_now > rp then raise exception 'Target already reached.'; end if;
+
+  -- right players on the right side
+  if new.striker_id = new.non_striker_id then raise exception 'Striker and non-striker must be different.'; end if;
+  if (select team_id from public.players where id = new.striker_id) is distinct from bat
+     or (select team_id from public.players where id = new.non_striker_id) is distinct from bat then
+    raise exception 'Both batters must belong to the batting team.';
+  end if;
+  if (select team_id from public.players where id = new.bowler_id) is distinct from fld then
+    raise exception 'The bowler must belong to the fielding team.';
+  end if;
+  if exists (select 1 from public.balls where match_id = new.match_id and innings = new.innings
+             and player_out_id in (new.striker_id, new.non_striker_id)) then
+    raise exception 'A batter who is already out cannot bat again.';
+  end if;
+
+  -- bowler limits (super over: one over)
+  if is_legal and (select count(*) from public.balls where match_id = new.match_id and innings = new.innings
+                   and bowler_id = new.bowler_id and extra_type not in ('wide','noball'))
+                  >= case when new.innings > 2 then 6 else m.max_overs_per_bowler * 6 end then
+    raise exception 'This bowler has already bowled the maximum overs.';
+  end if;
+  if legal_now > 0 and legal_now % 6 = 0 then
+    select bowler_id into prev_bowler from public.balls where match_id = new.match_id and innings = new.innings
+      and extra_type not in ('wide','noball') order by id desc limit 1;
+    if prev_bowler = new.bowler_id then raise exception 'A bowler cannot bowl two overs in a row.'; end if;
+  end if;
+
+  -- runs make sense for the delivery type
+  if new.extra_type = 'none' and new.extra_runs <> 0 then raise exception 'A normal ball has no extra runs.'; end if;
+  if new.extra_type = 'wide' and (new.runs_off_bat <> 0 or new.extra_runs < 1) then raise exception 'A wide gives at least 1 extra and no runs off the bat.'; end if;
+  if new.extra_type = 'noball' and new.extra_runs < 1 then raise exception 'A no-ball gives at least 1 extra.'; end if;
+  if new.extra_type in ('bye','legbye') and (new.runs_off_bat <> 0 or new.extra_runs < 1) then raise exception 'Byes / leg-byes need at least 1 run and none off the bat.'; end if;
+  if new.runs_off_bat > 7 or new.extra_runs > 8 then raise exception 'Too many runs for one ball.'; end if;
+
+  -- wickets
+  if new.wicket_type is not null then
+    if new.player_out_id not in (new.striker_id, new.non_striker_id) then raise exception 'The dismissed player must be one of the two batters.'; end if;
+    if new.wicket_type in ('bowled','caught','lbw','stumped','hit_wicket') and new.player_out_id <> new.striker_id then
+      raise exception 'Only the striker can be out %.', replace(new.wicket_type, '_', ' ');
+    end if;
+    if new.extra_type = 'noball' and new.wicket_type not in ('run_out','obstructing_field','retired_out') then
+      raise exception 'Off a no-ball a batter can only be run out (or obstructing / retired).';
+    end if;
+    if new.extra_type = 'wide' and new.wicket_type not in ('stumped','run_out','hit_wicket','obstructing_field','retired_out') then
+      raise exception 'Off a wide a batter can only be stumped, run out, hit wicket, obstructing or retired.';
+    end if;
+    if new.wicket_type in ('caught','stumped') and new.fielder_id is null then
+      raise exception '% needs the fielder (catch credit / keeper).', initcap(new.wicket_type);
+    end if;
+  end if;
+  if new.fielder_id is not null and (select team_id from public.players where id = new.fielder_id) is distinct from fld then
+    raise exception 'The fielder must belong to the fielding team.';
+  end if;
+
+  -- numbering is always derived from legal balls already bowled
+  new.over_no := legal_now / 6;
+  new.ball_no := legal_now % 6 + 1;
+  return new;
+end $$;
+
+drop trigger if exists balls_validate on public.balls;
+create trigger balls_validate before insert on public.balls
+for each row execute function public.balls_validate();
+
+-- After a correction (deleted ball), renumber the rest of that innings so overs stay right.
+create or replace function public.renumber_innings(p_match_id uuid, p_innings smallint)
+returns void language sql security definer set search_path = ''
+as $$
+  with seq as (
+    select id,
+           coalesce(sum(case when extra_type in ('wide','noball') then 0 else 1 end)
+             over (order by id rows between unbounded preceding and 1 preceding), 0) as legal_before
+    from public.balls where match_id = p_match_id and innings = p_innings
+  )
+  update public.balls b set over_no = s.legal_before / 6, ball_no = s.legal_before % 6 + 1
+  from seq s where b.id = s.id and (b.over_no, b.ball_no) is distinct from (s.legal_before / 6, s.legal_before % 6 + 1)
+$$;
+
+-- ---------- automatic result ----------
+create or replace function public.refresh_match_result(p_match_id uuid)
+returns void language plpgsql security definer set search_path = ''
+as $$
+declare
+  m public.matches%rowtype;
+  chasing uuid;
+  r1 int; r2 int; w2 int; l2 int; n2 int; all_out int;
+  r3 int; w3 int; l3 int; r4 int; w4 int; l4 int; n4 int;
+  done boolean; tied boolean;
+  v_winner uuid; v_note text;
+begin
+  select * into m from public.matches where id = p_match_id;
+  if not found or m.batting_first is null then return; end if;
+  chasing := case when m.batting_first = m.team_a then m.team_b else m.team_a end;
+
+  select coalesce(sum(runs_off_bat + extra_runs), 0) into r1 from public.balls where match_id = p_match_id and innings = 1;
+  select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null),
+         count(*) filter (where extra_type not in ('wide','noball')), count(*)
+    into r2, w2, l2, n2 from public.balls where match_id = p_match_id and innings = 2;
+  select l.all_out into all_out from public.innings_limits(p_match_id, 2::smallint) l;
+  done := n2 > 0 and (r2 > r1 or l2 >= m.overs * 6 or w2 >= all_out);
+  tied := done and r1 = r2;
+
+  -- a correction broke the tie: forget the earlier tie decision
+  if m.tie_resolution is not null and not tied then
+    update public.matches set tie_resolution = null where id = p_match_id;
+    m.tie_resolution := null;
+  end if;
+
+  if m.tie_resolution = 'super_over' then
+    select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null), count(*) filter (where extra_type not in ('wide','noball'))
+      into r3, w3, l3 from public.balls where match_id = p_match_id and innings = 3;
+    select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null), count(*) filter (where extra_type not in ('wide','noball')), count(*)
+      into r4, w4, l4, n4 from public.balls where match_id = p_match_id and innings = 4;
+    done := n4 > 0 and (r4 > r3 or l4 >= 6 or w4 >= 2);
+    if done and m.status <> 'completed' then
+      if r4 > r3 then v_winner := m.batting_first; v_note := (select name from public.teams where id = m.batting_first) || ' won the super over (' || r4 || '/' || w4 || ' vs ' || r3 || '/' || w3 || ')';
+      elsif r3 > r4 then v_winner := chasing; v_note := (select name from public.teams where id = chasing) || ' won the super over (' || r3 || '/' || w3 || ' vs ' || r4 || '/' || w4 || ')';
+      else v_winner := null; v_note := 'Super over tied (' || r3 || ' each)';
+      end if;
+      update public.matches set status = 'completed', winner_team_id = v_winner, result_note = v_note where id = p_match_id;
+    elsif not done and m.status = 'completed' and n4 > 0 then
+      update public.matches set status = 'live', winner_team_id = null, result_note = null where id = p_match_id;
+    end if;
+    return;
+  end if;
+
+  if done and m.status <> 'completed' then
+    if r2 > r1 then
+      v_winner := chasing;
+      v_note := (select name from public.teams where id = chasing) || ' won by ' || (all_out - w2) || case when all_out - w2 = 1 then ' wicket' else ' wickets' end;
+    elsif r1 > r2 then
+      v_winner := m.batting_first;
+      v_note := (select name from public.teams where id = m.batting_first) || ' won by ' || (r1 - r2) || case when r1 - r2 = 1 then ' run' else ' runs' end;
+    else
+      v_winner := null; v_note := 'Match tied — admin to choose: share points or super over';
+    end if;
+    update public.matches set status = 'completed', winner_team_id = v_winner, result_note = v_note where id = p_match_id;
+  elsif not done and m.status = 'completed' and n2 > 0 then
+    -- a correction removed the deciding ball: reopen
+    update public.matches set status = 'live', winner_team_id = null, result_note = null where id = p_match_id;
+  end if;
+end $$;
+
+create or replace function public.balls_after_change()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+begin
+  if tg_op = 'DELETE' then perform public.renumber_innings(old.match_id, old.innings); end if;
+  perform public.refresh_match_result(coalesce(new.match_id, old.match_id));
+  return null;
+end $$;
+
+drop trigger if exists balls_auto_result on public.balls;
+create trigger balls_auto_result after insert or delete on public.balls
+for each row execute function public.balls_after_change();
+
+-- ---------- admin: settle a tie ----------
+create or replace function public.resolve_tie(p_match_id uuid, p_choice text)
+returns void language plpgsql security definer set search_path = ''
+as $$
+declare m public.matches%rowtype;
+begin
+  if not public.is_admin() then raise exception 'Only an admin can settle a tie'; end if;
+  select * into m from public.matches where id = p_match_id;
+  if not found then raise exception 'Match not found'; end if;
+  if p_choice = 'shared' then
+    if m.status <> 'completed' or m.winner_team_id is not null then raise exception 'Only a completed, tied match can share points'; end if;
+    update public.matches set tie_resolution = case when m.tie_resolution = 'super_over' then 'super_over' else 'shared' end,
+      result_note = case when m.tie_resolution = 'super_over' then 'Super over tied — points shared (1 each)' else 'Match tied — points shared (1 each)' end
+      where id = p_match_id;
+  elsif p_choice = 'super_over' then
+    if m.status <> 'completed' or m.winner_team_id is not null or m.tie_resolution is not null then raise exception 'A super over can only start after a tied match'; end if;
+    update public.matches set tie_resolution = 'super_over', status = 'live', result_note = 'Super over in progress' where id = p_match_id;
+  else
+    raise exception 'Choice must be shared or super_over';
+  end if;
+end $$;
+
+-- ---------- start / toss for admin or assigned referee ----------
+create or replace function public.start_match(p_match_id uuid, p_toss_winner uuid, p_batting_first uuid)
+returns void language plpgsql security definer set search_path = ''
+as $$
+declare m public.matches%rowtype;
+begin
+  select * into m from public.matches where id = p_match_id;
+  if not found then raise exception 'Match not found'; end if;
+  if not (public.is_admin() or exists (select 1 from public.match_referees where match_id = p_match_id and referee_id = (select auth.uid()))) then
+    raise exception 'Only an admin or this match''s referee can start it';
+  end if;
+  if m.status = 'completed' then raise exception 'Match is already completed'; end if;
+  if p_batting_first is null or p_batting_first not in (m.team_a, m.team_b) then raise exception 'Batting-first team must be one of the two teams'; end if;
+  if p_toss_winner is not null and p_toss_winner not in (m.team_a, m.team_b) then raise exception 'Toss winner must be one of the two teams'; end if;
+  update public.matches set toss_winner = p_toss_winner, batting_first = p_batting_first, status = 'live' where id = p_match_id;
+end $$;
+
+-- ---------- auto start at scheduled time ----------
+create or replace function public.auto_start_matches()
+returns void language sql security definer set search_path = ''
+as $$ update public.matches set status = 'live' where status = 'upcoming' and scheduled_at <= now() $$;
+
+-- ---------- stats views (same columns as before; super over excluded) ----------
+create or replace view public.innings_totals with (security_invoker=true) as
+select m.id match_id, b.innings,
+       case when b.innings in (1,4) then m.batting_first else case when m.batting_first=m.team_a then m.team_b else m.team_a end end batting_team,
+       coalesce(sum(b.runs_off_bat+b.extra_runs),0)::bigint runs,
+       count(*) filter(where b.extra_type not in ('wide','noball'))::integer legal_balls,
+       count(*) filter(where b.wicket_type is not null)::integer wickets
+from public.matches m left join public.balls b on b.match_id=m.id
+group by m.id,b.innings,m.batting_first,m.team_a,m.team_b;
+
+create or replace view public.points_table with (security_invoker=true) as
+with squad as (select team_id, greatest(count(*) - 1, 1) all_out from public.players group by team_id),
+innings as (
+  -- main innings only; an all-out side is charged its full quota of overs (standard NRR rule)
+  select i.*, m.overs, case when i.wickets >= coalesce(s.all_out, 10) then m.overs * 6 else i.legal_balls end charged_balls
+  from public.innings_totals i join public.matches m on m.id = i.match_id left join squad s on s.team_id = i.batting_team
+  where i.innings in (1, 2)
+),
+team_matches as (
+ select t.id team_id,t.name,t.short_name,m.id match_id,m.status,
+   case when m.team_a=t.id then m.team_b else m.team_a end opponent,
+   case when m.winner_team_id=t.id then 1 else 0 end won,
+   case when m.status='completed' and m.winner_team_id is null then 1 else 0 end tied,
+   coalesce(sum(i.runs) filter(where i.batting_team=t.id),0) scored,
+   coalesce(sum(i.runs) filter(where i.batting_team<>t.id),0) conceded,
+   coalesce(sum(i.charged_balls) filter(where i.batting_team=t.id),0) faced,
+   coalesce(sum(i.charged_balls) filter(where i.batting_team<>t.id),0) bowled
+ from public.teams t join public.matches m on t.id in(m.team_a,m.team_b)
+ left join innings i on i.match_id=m.id
+ where m.status='completed' group by t.id,t.name,t.short_name,m.id,m.status,m.team_a,m.team_b,m.winner_team_id
+), aggregates as (
+ select t.id team_id,t.name,t.short_name,
+ count(tm.match_id)::integer played,coalesce(sum(tm.won),0)::integer won,
+ (count(tm.match_id)-coalesce(sum(tm.won),0)-coalesce(sum(tm.tied),0))::integer lost,
+ coalesce(sum(tm.tied),0)::integer tied,(coalesce(sum(tm.won),0)*2+coalesce(sum(tm.tied),0))::integer points,
+ case when coalesce(sum(tm.faced),0)=0 or coalesce(sum(tm.bowled),0)=0 then 0::numeric else
+ round((sum(tm.scored)/sum(tm.faced)::numeric*6)-(sum(tm.conceded)/sum(tm.bowled)::numeric*6),3) end net_run_rate
+ from public.teams t left join team_matches tm on tm.team_id=t.id group by t.id,t.name,t.short_name
+)
+select * from aggregates;
+
+create or replace view public.batting_stats with (security_invoker=true) as
+select p.id player_id,p.name player_name,t.id team_id,t.name team_name,
+ coalesce(sum(b.runs_off_bat),0)::integer runs,
+ count(b.id) filter(where b.extra_type <> 'wide')::integer balls_faced,
+ case when count(b.id) filter(where b.extra_type <> 'wide')=0 then 0 else round(sum(b.runs_off_bat)*100.0/count(b.id) filter(where b.extra_type <> 'wide'),2) end strike_rate,
+ count(b.id) filter(where b.runs_off_bat=4 and b.extra_type in ('none','noball'))::integer fours,
+ count(b.id) filter(where b.runs_off_bat=6 and b.extra_type in ('none','noball'))::integer sixes,
+ coalesce((select max(s.score) from (select sum(b2.runs_off_bat) score from public.balls b2 where b2.striker_id=p.id and b2.innings <= 2 group by b2.match_id,b2.innings) s),0)::integer highest_score
+from public.players p join public.teams t on t.id=p.team_id left join public.balls b on b.striker_id=p.id and b.innings <= 2
+group by p.id,p.name,t.id,t.name;
+
+create or replace view public.bowling_stats with (security_invoker=true) as
+select p.id player_id,p.name player_name,t.id team_id,t.name team_name,
+ count(b.id) filter(where b.wicket_type is not null and b.wicket_type not in('run_out','retired_out','obstructing_field'))::integer wickets,
+ count(b.id) filter(where b.extra_type not in('wide','noball'))::integer legal_balls,
+ -- byes and leg-byes are not charged to the bowler
+ coalesce(sum(b.runs_off_bat + case when b.extra_type in ('bye','legbye') then 0 else b.extra_runs end),0)::integer runs_conceded,
+ case when count(b.id) filter(where b.extra_type not in('wide','noball'))=0 then 0 else
+   round(sum(b.runs_off_bat + case when b.extra_type in ('bye','legbye') then 0 else b.extra_runs end)*6.0/count(b.id) filter(where b.extra_type not in('wide','noball')),2) end economy
+from public.players p join public.teams t on t.id=p.team_id left join public.balls b on b.bowler_id=p.id and b.innings <= 2
+group by p.id,p.name,t.id,t.name;
+
+create or replace view public.all_rounder_stats with (security_invoker=true) as
+select bs.player_id,bs.player_name,bs.team_id,bs.team_name,bs.runs,coalesce(ws.wickets,0) wickets,
+ coalesce(c.catches,0) catches,(bs.runs+25*coalesce(ws.wickets,0)+10*coalesce(c.catches,0))::integer impact_score
+from public.batting_stats bs left join public.bowling_stats ws using(player_id)
+left join lateral(select count(*)::integer catches from public.balls b where b.fielder_id=bs.player_id and b.wicket_type='caught' and b.innings <= 2) c on true;
+
+grant select on public.innings_totals,public.points_table,public.batting_stats,public.bowling_stats,public.all_rounder_stats to anon,authenticated;
+
+-- ---------- permissions ----------
+revoke all on function public.innings_limits(uuid, smallint) from public, anon, authenticated;
+revoke all on function public.renumber_innings(uuid, smallint) from public, anon, authenticated;
+revoke all on function public.balls_validate() from public, anon, authenticated;
+revoke all on function public.batting_team(uuid, smallint) from public, anon, authenticated;
+revoke all on function public.refresh_match_result(uuid) from public, anon, authenticated;
+revoke all on function public.balls_after_change() from public, anon, authenticated;
+revoke all on function public.auto_start_matches() from public, anon, authenticated;
+revoke all on function public.start_match(uuid, uuid, uuid) from public, anon;
+revoke all on function public.resolve_tie(uuid, text) from public, anon;
+grant execute on function public.start_match(uuid, uuid, uuid) to authenticated;
+grant execute on function public.resolve_tie(uuid, text) to authenticated;
+
+commit;
+
+-- pg_cron job (separate from the transaction above). If this errors, enable "pg_cron" under
+-- Database > Extensions in the dashboard, then run these two lines again.
+create extension if not exists pg_cron;
+select cron.schedule('auto-start-matches', '* * * * *', $$select public.auto_start_matches()$$);
+
+-- Check: should list the job
+select jobname, schedule, active from cron.job where jobname = 'auto-start-matches';

@@ -1,0 +1,145 @@
+"use client"
+
+import { useCallback, useEffect, useState } from "react"
+import AdminPanel from "@/components/admin-panel"
+import ScorePanel from "@/components/score-panel"
+import MatchCentre from "@/components/match-centre"
+import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, ChevronDown, ChevronRight, CircleHelp, ClipboardPen, Crown, Flag, House, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Trophy, Users, X } from "lucide-react"
+import { isSupabaseConfigured } from "@/lib/supabase"
+import { signOut, useAuth } from "@/lib/auth"
+import SignInDialog from "@/components/sign-in-dialog"
+import { fetchTournamentData, subscribeToTournament, teamColor, type FixtureRow, type TeamRow, type TournamentData } from "@/lib/tournament-data"
+
+type Tab = "Home" | "Fixtures" | "Points table" | "Stats" | "Teams" | "Score" | "Admin"
+type FixtureFilter = "All" | "UPCOMING" | "LIVE" | "RESULT"
+
+// Demo data, shown only when Supabase is not configured or cannot be reached.
+const demoTeams: TeamRow[] = [
+  { name: "eLab Development", short: "ELD", color: "#377c60", captain: "Sagar M", players: 8, played: 3, won: 3, lost: 0, tied: 0, nrr: "+1.82", pts: 6 },
+  { name: "BPHT (Pathkind)", short: "BPH", color: "#bd7748", captain: "Sagar Dahe", players: 8, played: 3, won: 2, lost: 1, tied: 0, nrr: "+0.64", pts: 4 },
+  { name: "Sales", short: "SAL", color: "#7770aa", captain: "Shubham", players: 8, played: 3, won: 2, lost: 1, tied: 0, nrr: "+0.12", pts: 4 },
+  { name: "Interfacing", short: "INT", color: "#468a9a", captain: "Digu", players: 8, played: 3, won: 1, lost: 2, tied: 0, nrr: "−0.31", pts: 2 },
+  { name: "Onboarding/Support", short: "OBS", color: "#ae6571", captain: "Akash R", players: 8, played: 4, won: 1, lost: 3, tied: 0, nrr: "−1.24", pts: 2 },
+]
+const demoFixtures: FixtureRow[] = [
+  { id: "d1", a: "eLab Development", b: "Sales", score: "142/4", chase: "108/7", over: "12.4 / 16 ov", status: "LIVE", note: "Sales need 35 runs from 20 balls", date: "TODAY · 2:30 PM", day: "TODAY", time: "2:30 PM", stage: "League", aOvers: "16.0", bOvers: "12.4", aBatting: false },
+  { id: "d2", a: "BPHT (Pathkind)", b: "Interfacing", score: "—", chase: "—", over: "League · 16 overs", status: "UPCOMING", note: "League · 16 overs", date: "TODAY · 4:00 PM", day: "TODAY", time: "4:00 PM", stage: "League", aOvers: "0.0", bOvers: "0.0", aBatting: true },
+  { id: "d3", a: "Interfacing", b: "eLab Development", score: "—", chase: "—", over: "League · 16 overs", status: "UPCOMING", note: "League · 16 overs", date: "FRI, 19 DEC · 2:00 PM", day: "19", time: "DEC", stage: "League", aOvers: "0.0", bOvers: "0.0", aBatting: true },
+  { id: "d4", a: "Sales", b: "Onboarding/Support", score: "126/6", chase: "109/8", over: "16 / 16 ov", status: "RESULT", note: "Sales won by 17 runs", date: "YESTERDAY", day: "", time: "", stage: "League", aOvers: "16.0", bOvers: "16.0", aBatting: false },
+]
+const demoData: TournamentData = {
+  teams: demoTeams, fixtures: demoFixtures, totalPlayers: 40, squads: {},
+  fielders: [{ name: "Kalyan", team: "eLab Development", value: "4", sub: "40 fielding pts", trend: "Impact 88" }],
+  batters: [{ name: "Sagar M", team: "eLab Development", value: "216", sub: "128 balls · HS 94", trend: "SR 168.7" }, { name: "Shubham", team: "BPHT (Pathkind)", value: "184", sub: "120 balls · HS 71", trend: "SR 153.3" }, { name: "Aditya", team: "Sales", value: "169", sub: "115 balls · HS 63", trend: "SR 147.0" }],
+  bowlers: [{ name: "Bhushan", team: "eLab Development", value: "8", sub: "12.0 overs · Econ 5.20", trend: "62 runs" }, { name: "Akshay M", team: "Interfacing", value: "7", sub: "12.0 overs · Econ 5.80", trend: "70 runs" }, { name: "Amol", team: "Sales", value: "6", sub: "10.0 overs · Econ 6.10", trend: "61 runs" }],
+  awards: {
+    batter: { name: "Sagar M", team: "eLab Development", runs: 216, hs: 94, sr: 168.7, balls: 128 },
+    bowler: { name: "Bhushan", team: "eLab Development", wickets: 8, overs: "12.0", economy: 5.2, runs: 62 },
+    allRounder: { name: "Sagar M", team: "eLab Development", impact: 286, runs: 216, wickets: 2 },
+  },
+}
+
+function TeamMark({ short, color, size = "md" }: { short: string; color: string; size?: "sm" | "md" | "lg" }) {
+  return <span className={`team-mark mark-${size}`} style={{ backgroundColor: `${color}18`, color }}>{short.slice(0, 3)}</span>
+}
+function Status({ status }: { status: string }) { return <span className={`status ${status.toLowerCase()}`}>{status === "LIVE" && <i />}{status}</span> }
+const nrrClass = (nrr: string) => (nrr.startsWith("−") ? "negative" : "positive")
+const pad = (n: number) => String(n).padStart(2, "0")
+
+export default function TournamentDashboard() {
+  const [tab, setTab] = useState<Tab>("Home")
+  const [mobileMenu, setMobileMenu] = useState(false)
+  const [statTab, setStatTab] = useState("Batting")
+  const [fixtureFilter, setFixtureFilter] = useState<FixtureFilter>("All")
+  const [data, setData] = useState<TournamentData>(demoData)
+  const [source, setSource] = useState<"loading" | "live" | "demo">(isSupabaseConfigured ? "loading" : "demo")
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [showSignIn, setShowSignIn] = useState(false)
+  const [openMatch, setOpenMatch] = useState<string | null>(null)
+  const [openSquad, setOpenSquad] = useState<string | null>(null)
+  const viewMatch = (id: string) => { if (source === "live") setOpenMatch(id) }
+  const { session, profile } = useAuth()
+  const displayName = profile?.name ?? session?.user.email ?? "ElabAssist"
+  const roleLabel = !session ? "Viewer account" : profile ? (profile.role === "admin" ? "Admin" : "Referee") : "No role assigned"
+  const initials = displayName.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(s => s[0]!.toUpperCase()).join("")
+  const isAdmin = profile?.role === "admin"
+  // Leave the admin screen when the admin signs out.
+  const isStaff = !!profile // admin or referee
+  useEffect(() => { if ((!isAdmin && tab === "Admin") || (!isStaff && tab === "Score")) setTab("Home") }, [isAdmin, isStaff, tab])
+
+  const load = useCallback(async () => {
+    if (!isSupabaseConfigured) return
+    try {
+      setData(await fetchTournamentData())
+      setSource("live")
+      setLoadError(null)
+    } catch (e) {
+      console.error("Supabase load failed:", e)
+      setLoadError(e instanceof Error ? e.message : String(e))
+      setSource(s => (s === "live" ? s : "demo"))
+    }
+  }, [])
+  useEffect(() => { load(); return subscribeToTournament(load) }, [load])
+
+  const { teams, fixtures, batters, bowlers, fielders, squads, awards, totalPlayers } = data
+  const teamOf = (name: string) => teams.find(t => t.name === name)
+  const markFor = (name: string, size: "sm" | "md" | "lg") => { const t = teamOf(name); return <TeamMark short={t?.short ?? name.slice(0, 3).toUpperCase()} color={t?.color ?? teamColor("")} size={size}/> }
+  const live = fixtures.find(f => f.status === "LIVE")
+  const upcoming = fixtures.filter(f => f.status === "UPCOMING")
+  const completed = fixtures.filter(f => f.status === "RESULT")
+  const counts = { All: fixtures.length, UPCOMING: upcoming.length, LIVE: fixtures.filter(f => f.status === "LIVE").length, RESULT: completed.length }
+  const shownFixtures = fixtureFilter === "All" ? fixtures : fixtures.filter(f => f.status === fixtureFilter)
+  const leader = teams[0]
+  const playedPct = fixtures.length ? Math.round((completed.length / fixtures.length) * 100) : 0
+  const nav: { label: Tab; icon: typeof House }[] = [{ label: "Home", icon: House }, { label: "Fixtures", icon: CalendarDays }, { label: "Points table", icon: BarChart3 }, { label: "Stats", icon: Trophy }, { label: "Teams", icon: Users }]
+  // Phones: staff swap "Teams" (still in the menu) for their tools so the bar stays readable.
+  const bottomNav = isStaff
+    ? [...nav.filter(n => n.label !== "Teams"), { label: "Score" as Tab, icon: ClipboardPen }, ...(isAdmin ? [{ label: "Admin" as Tab, icon: Settings }] : [])]
+    : nav
+  const currentLeaders = statTab === "Batting" ? batters : statTab === "Bowling" ? bowlers : fielders
+  const leaderUnit = statTab === "Batting" ? "runs" : statTab === "Bowling" ? "wkts" : "catches"
+  const sourceLabel = source === "live" ? "Live data" : source === "loading" ? "Connecting…" : "Demo data"
+
+  return <div className="app-shell">
+    <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
+      <div className="brand"><div className="brand-lockup"><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/image-EfOzwOrClBmNJ08Gtp8GHdarIOcNIy.png" alt="eLabAssist"/><small>CRICKET CLUB</small></div><button className="mobile-close" onClick={() => setMobileMenu(false)} aria-label="Close navigation"><X size={18}/></button></div>
+      <div className="season-label">TOURNAMENT</div><button className="season-select"><span className="season-icon"><Trophy size={16}/></span><span><b>Office League</b><small>Season 2025–26</small></span><ChevronDown size={15}/></button>
+      <div className="nav-caption">MENU</div><nav className="main-nav" aria-label="Main navigation">{nav.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${tab === label ? "active" : ""}`} onClick={() => { setTab(label); setMobileMenu(false) }}><Icon size={17}/>{label}{label === "Fixtures" && <span className="nav-count">{fixtures.length}</span>}</button>)}</nav>
+      <div className="sidebar-bottom">{isStaff && <><div className="season-label">{isAdmin ? "ADMIN" : "REFEREE"}</div><button className={`nav-item ${tab === "Score" ? "active" : ""}`} onClick={() => { setTab("Score"); setMobileMenu(false) }}><ClipboardPen size={17}/>Score matches</button>{isAdmin && <button className={`nav-item ${tab === "Admin" ? "active" : ""}`} onClick={() => { setTab("Admin"); setMobileMenu(false) }}><Settings size={17}/>Manage tournament</button>}</>}<div className="help-card"><div className="help-icon"><CircleHelp size={17}/></div><b>Need a hand?</b><span>Get help with the tournament</span><button onClick={() => alert("Ask your tournament admin for help.")}>Contact admin <ArrowRight size={13}/></button></div><div className="profile-row"><span className="avatar">{initials || "EA"}</span><span className="profile-copy"><b>{displayName}</b><small>{roleLabel}</small></span>{session ? <button aria-label="Sign out" title="Sign out" onClick={() => signOut()}><LogOut size={15}/></button> : <button aria-label="Sign in" title="Sign in" onClick={() => setShowSignIn(true)}><ChevronDown size={15}/></button>}</div></div>
+    </aside>
+    {showSignIn && <SignInDialog onClose={() => setShowSignIn(false)}/>}
+    {openMatch && <MatchCentre matchId={openMatch} onClose={() => setOpenMatch(null)}/>}
+    {mobileMenu && <button className="mobile-scrim" onClick={() => setMobileMenu(false)} aria-label="Close menu"/>}
+    <main className="main-area">
+      <header className="topbar"><div className="topbar-start"><button className="mobile-menu-btn" onClick={() => setMobileMenu(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="crumb">Tournament <ChevronRight size={14}/> <b>{tab}</b></div></div><div className="top-actions"><span className="season-chip" title={loadError ?? undefined}><span/> {sourceLabel}</span><button className="icon-button" aria-label="Search" onClick={() => setTab("Fixtures")}><Search size={17}/></button>{session ? <button className="login-button" onClick={() => signOut()}>{roleLabel} · Sign out <LogOut size={14}/></button> : <button className="login-button" onClick={() => setShowSignIn(true)}>Sign in <ArrowRight size={14}/></button>}</div></header>
+      <div className="content-wrap">
+        {source === "demo" && <div className="demo-warning"><CircleHelp size={16}/><span>{isSupabaseConfigured ? `Could not load from Supabase (${loadError ?? "unknown error"}). Showing demo data.` : "Supabase is not configured. Showing demo data — add keys to .env.local."}</span></div>}
+        {tab === "Home" && <>
+          <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> THE OFFICE LEAGUE · 2025/26</div><h1>Good afternoon, <span>team.</span></h1><p>All the action from the ElabAssist cricket tournament.</p></div><button className="outline-button" onClick={() => setTab("Fixtures")}><CalendarDays size={15}/> View fixtures</button></div>
+          <div className="stat-strip"><div className="mini-stat"><span className="mini-icon live-icon"><Activity size={17}/></span><span><b>{pad(counts.LIVE)}</b><small>Live match</small></span>{counts.LIVE > 0 && <span className="mini-delta live-text"><i/> LIVE</span>}</div><div className="mini-stat"><span className="mini-icon"><Users size={17}/></span><span><b>{pad(teams.length)}</b><small>Teams</small></span><span className="mini-delta">{totalPlayers} players</span></div><div className="mini-stat"><span className="mini-icon"><Flag size={17}/></span><span><b>{pad(completed.length)}<span className="stat-muted"> / {fixtures.length}</span></b><small>Matches played</small></span><span className="mini-delta"><ArrowUpRight size={14}/> {playedPct}%</span></div><div className="mini-stat"><span className="mini-icon"><Trophy size={17}/></span><span><b>{leader && leader.played > 0 ? leader.short : "—"}</b><small>Table leaders</small></span><span className="mini-delta">{leader?.pts ?? 0} pts</span></div></div>
+          <div className="section-row"><div><div className="section-kicker"><Activity size={14}/> IN PLAY</div><h2>Live from the ground</h2></div><button className="text-link" onClick={() => setTab("Fixtures")}>All fixtures <ArrowRight size={14}/></button></div>
+          {live ? <div className="live-card"><div className="live-card-top"><div className="live-heading"><Status status="LIVE"/><span>{live.stage.toUpperCase()}</span></div><span className="live-ground"><span/> {live.over}</span></div><div className="live-card-main"><div className="live-team">{markFor(live.a, "lg")}<div><b>{live.a}</b><small>{live.aBatting ? "Batting" : "Fielding"}</small></div></div><div className="live-score"><strong>{live.score.split("/")[0]}{live.score.includes("/") && <span>/{live.score.split("/")[1]}</span>}</strong><small>{live.aOvers} overs</small></div><div className="live-versus">VS</div><div className="live-score chase-score"><strong>{live.chase.split("/")[0]}{live.chase.includes("/") && <span>/{live.chase.split("/")[1]}</span>}</strong><small>{live.bOvers} overs</small></div><div className="live-team right-team"><div><b>{live.b}</b><small>{live.aBatting ? "Fielding" : "Batting"}</small></div>{markFor(live.b, "lg")}</div></div><div className="live-card-bottom"><div className="batting-now"><span className="ball-icon">●</span><span>{live.note}</span></div><div className="live-card-actions"><button onClick={() => viewMatch(live.id)}>Follow live <ArrowRight size={14}/></button></div></div></div>
+            : <div className="info-callout"><CircleHelp size={17}/><span><b>No match in play right now.</b> {upcoming[0] ? `Next up: ${upcoming[0].a} vs ${upcoming[0].b}, ${upcoming[0].date}.` : "Check back when the next match starts."}</span></div>}
+          <div className="home-grid"><section className="panel fixtures-panel"><div className="panel-head"><div><div className="section-kicker">UP NEXT</div><h2>Upcoming fixtures</h2></div><button className="round-link" onClick={() => setTab("Fixtures")} aria-label="View all fixtures"><ArrowRight size={16}/></button></div>{upcoming.length === 0 && <p className="over-copy">No upcoming fixtures scheduled.</p>}{upcoming.slice(0, 4).map(m => <div className="fixture-row clickable" key={m.id} role="button" tabIndex={0} onClick={() => viewMatch(m.id)} onKeyDown={e => e.key === "Enter" && viewMatch(m.id)}><div className="fixture-date"><b>{m.day}</b><small>{m.time}</small></div><div className="fixture-detail"><div className="fixture-sides"><span>{markFor(m.a, "sm")}{m.a}</span><span className="vs-small">vs</span><span>{markFor(m.b, "sm")}{m.b}</span></div><small>{m.note}</small></div><ChevronRight size={15} className="fixture-chevron"/></div>)}<button className="panel-footer-link" onClick={() => setTab("Fixtures")}>See all {fixtures.length} fixtures <ArrowRight size={14}/></button></section>
+          <section className="panel standings-panel"><div className="panel-head"><div><div className="section-kicker">THE RACE</div><h2>Points table</h2></div><button className="round-link" onClick={() => setTab("Points table")} aria-label="View full table"><ArrowRight size={16}/></button></div><div className="table-header"><span>TEAM</span><span>P</span><span>W</span><span>NRR</span><span>PTS</span></div>{teams.slice(0, 4).map((team, index) => <div className={`standing-row ${index === 0 ? "leader-row" : ""}`} key={team.short}><span className="standing-team"><b className={`rank rank-${index + 1}`}>{pad(index + 1)}</b><TeamMark short={team.short} color={team.color} size="sm"/><b>{team.name}</b></span><span>{team.played}</span><span>{team.won}</span><span className={nrrClass(team.nrr)}>{team.nrr}</span><strong>{team.pts}</strong></div>)}<button className="panel-footer-link" onClick={() => setTab("Points table")}>Full standings <ArrowRight size={14}/></button></section></div>
+          {awards.batter && <section className="bottom-highlight"><div className="highlight-icon"><Sparkles size={17}/></div><div><b>Player of the tournament race</b><span>{awards.batter.name} leads with {awards.batter.runs} runs.</span></div><button onClick={() => setTab("Stats")}>Explore player stats <ArrowRight size={14}/></button></section>}
+        </>}
+        {tab === "Fixtures" && <><PageTitle kicker="THE SCHEDULE" title="Fixtures & results" subtitle="Every match, from the first ball to the final."/><div className="filter-row">{([["All", "All matches"], ["UPCOMING", "Upcoming"], ["LIVE", "Live"], ["RESULT", "Results"]] as [FixtureFilter, string][]).map(([key, label]) => <button key={key} className={fixtureFilter === key ? "filter-active" : ""} onClick={() => setFixtureFilter(key)}>{label} <span>{counts[key]}</span></button>)}</div><div className="fixture-list">{shownFixtures.length === 0 && <p className="over-copy">No matches here yet.</p>}{shownFixtures.map(m => <article className="fixture-card" key={m.id}><div className="fixture-card-meta"><Status status={m.status}/><span>{m.date}</span><span>{m.over}</span></div><div className="fixture-card-teams"><div>{markFor(m.a, "md")}<b>{m.a}</b><strong>{m.score}</strong></div><span className="vs-pill">VS</span><div>{markFor(m.b, "md")}<b>{m.b}</b><strong>{m.chase}</strong></div></div><div className="fixture-card-foot"><span>{m.note}</span><button onClick={() => viewMatch(m.id)}>{m.status === "UPCOMING" ? "View squads" : m.status === "LIVE" ? "Live scorecard" : "Scorecard"} <ArrowRight size={14}/></button></div></article>)}</div></>}
+        {tab === "Points table" && <><PageTitle kicker="THE RACE FOR THE FINAL" title="Points table" subtitle="League standings, calculated from every completed match."/><div className="panel full-table"><div className="table-header full-table-head"><span>POS · TEAM</span><span>P</span><span>W</span><span>L</span><span>T</span><span>NRR</span><span>PTS</span></div>{teams.map((team, index) => <div className="standing-row full-standing" key={team.short}><span className="standing-team"><b className={`rank rank-${index + 1}`}>{pad(index + 1)}</b><TeamMark short={team.short} color={team.color} size="md"/><span><b>{team.name}</b><small>{team.captain} · Captain</small></span></span><span>{team.played}</span><span>{team.won}</span><span>{team.lost}</span><span>{team.tied}</span><span className={nrrClass(team.nrr)}>{team.nrr}</span><strong>{team.pts}</strong></div>)}<div className="table-footnote"><span>NRR</span> Net run rate · Rankings update after each completed match</div></div><div className="info-callout"><CircleHelp size={17}/><span><b>How are points calculated?</b> A win earns 2 points, a tie earns 1 point. Teams are ranked by points, then net run rate.</span></div></>}
+        {tab === "Stats" && <><PageTitle kicker="NUMBERS THAT MATTER" title="Tournament stats" subtitle="The standout performances of the season so far."/><div className="award-grid">
+          <article className="award-card award-green"><div className="award-top"><span><Trophy size={16}/> TOP BATTER</span></div>{awards.batter ? <><div className="award-number">{awards.batter.runs}<span> runs</span></div><h3>{awards.batter.name}</h3><p>{awards.batter.team} · {awards.batter.balls} balls</p><div className="award-bottom"><span>Highest score</span><b>{awards.batter.hs}</b><span>Strike rate</span><b>{awards.batter.sr.toFixed(1)}</b></div></> : <p>No runs scored yet.</p>}</article>
+          <article className="award-card award-orange"><div className="award-top"><span><Shield size={16}/> TOP BOWLER</span></div>{awards.bowler ? <><div className="award-number">{awards.bowler.wickets}<span> wickets</span></div><h3>{awards.bowler.name}</h3><p>{awards.bowler.team} · {awards.bowler.overs} overs</p><div className="award-bottom"><span>Runs conceded</span><b>{awards.bowler.runs}</b><span>Economy</span><b>{awards.bowler.economy.toFixed(2)}</b></div></> : <p>No overs bowled yet.</p>}</article>
+          <article className="award-card award-purple"><div className="award-top"><span><Sparkles size={16}/> ALL-ROUNDER</span></div>{awards.allRounder ? <><div className="award-number">{awards.allRounder.impact}<span> points</span></div><h3>{awards.allRounder.name}</h3><p>{awards.allRounder.team} · impact score</p><div className="award-bottom"><span>Runs</span><b>{awards.allRounder.runs}</b><span>Wickets</span><b>{awards.allRounder.wickets}</b></div></> : <p>No performances yet.</p>}</article>
+        </div><div className="panel leaderboard"><div className="panel-head"><div><div className="section-kicker">LEADERBOARD</div><h2>{statTab === "Batting" ? "Most runs" : statTab === "Bowling" ? "Most wickets" : "Most catches"}</h2></div><div className="segmented"><button className={statTab === "Batting" ? "selected" : ""} onClick={() => setStatTab("Batting")}>Batting</button><button className={statTab === "Bowling" ? "selected" : ""} onClick={() => setStatTab("Bowling")}>Bowling</button><button className={statTab === "Fielding" ? "selected" : ""} onClick={() => setStatTab("Fielding")}>Fielding</button></div></div>{currentLeaders.length === 0 && <p className="over-copy">No stats yet — they appear once deliveries are recorded.</p>}{currentLeaders.map((player, i) => { const c = teamOf(player.team)?.color ?? teamColor("", i); return <div className="leader-row" key={player.name + player.team}><span className="leader-pos">0{i + 1}</span><span className="leader-avatar" style={{ backgroundColor: c + "20", color: c }}>{player.name.split(" ").map(s => s[0]).join("")}</span><span className="leader-name"><b>{player.name}</b><small>{player.team}</small></span><span className="leader-sub">{player.sub}</span><strong className="leader-total">{player.value}<small>{leaderUnit}</small></strong><span className="trend"><ArrowUpRight size={14}/>{player.trend}</span></div> })}</div></>}
+        {tab === "Teams" && <><PageTitle kicker="MEET THE SQUADS" title={`${teams.length} teams. One trophy.`} subtitle="Get to know the squads competing in this season’s league."/><div className="team-grid">{teams.map((t, i) => <article className="team-card" key={t.short}><div className="team-card-top"><TeamMark short={t.short} color={t.color} size="lg"/><span className="team-position">{i === 0 && t.played > 0 ? <><Crown size={13}/> LEAGUE LEADERS</> : `TEAM ${pad(i + 1)}`}</span></div><h3>{t.name}</h3><span className="team-captain">Captain: {t.captain}</span><div className="team-card-stats"><span><b>{t.players}</b><small>Players</small></span><span><b>{t.played}</b><small>Played</small></span><span><b>{t.pts}</b><small>Points</small></span></div>{(squads[t.name]?.length ?? 0) > 0 && <><button onClick={() => setOpenSquad(openSquad === t.name ? null : t.name)}>{openSquad === t.name ? "Hide squad" : "View squad"} <ChevronDown size={14} style={{ transform: openSquad === t.name ? "rotate(180deg)" : undefined }}/></button>{openSquad === t.name && <ul className="squad-list">{squads[t.name].map(p => <li key={p.name}>{p.name}{p.captain && <em className="tag">C</em>}{p.vice && <em className="tag vc">VC</em>}</li>)}</ul>}</>}</article>)}</div></>}
+        {tab === "Score" && profile && <><PageTitle kicker={isAdmin ? "ADMIN · SCORING" : "REFEREE DESK"} title="Score matches" subtitle={isAdmin ? "Start matches, record every ball, fix mistakes and save results." : "Record every ball of the live matches you referee."}/><ScorePanel profile={profile} onChanged={load}/></>}
+        {tab === "Admin" && (isAdmin
+          ? <><PageTitle kicker="ADMIN" title="Manage tournament" subtitle="Add teams and players, schedule matches, and give people logins."/><AdminPanel onChanged={load}/></>
+          : <div className="info-callout"><ShieldCheck size={17}/><span><b>Admins only.</b> Sign in with an admin account to manage the tournament.</span></div>)}
+        <footer className="page-footer"><span>© 2025 ElabAssist Cricket Tournament</span><span>Made for the love of the game <span className="footer-dot">●</span></span><span>{sourceLabel}</span></footer>
+      </div>
+    </main>
+    <nav className="bottom-nav" aria-label="Quick navigation" style={{ gridTemplateColumns: `repeat(${bottomNav.length}, 1fr)` }}>{bottomNav.map(({ label, icon: Icon }) => <button key={label} className={tab === label ? "active" : ""} onClick={() => { setTab(label); window.scrollTo({ top: 0 }) }} aria-current={tab === label ? "page" : undefined}><Icon size={20}/><span>{label === "Points table" ? "Table" : label}</span></button>)}</nav>
+  </div>
+}
+function PageTitle({ kicker, title, subtitle }: { kicker: string; title: string; subtitle: string }) { return <div className="page-heading subpage-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> {kicker}</div><h1>{title}</h1><p>{subtitle}</p></div></div> }

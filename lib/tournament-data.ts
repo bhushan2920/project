@@ -1,0 +1,145 @@
+import { supabase } from "@/lib/supabase"
+
+export type TeamRow = { name: string; short: string; color: string; captain: string; players: number; played: number; won: number; lost: number; tied: number; nrr: string; pts: number }
+export type FixtureStatus = "LIVE" | "UPCOMING" | "RESULT"
+export type FixtureRow = {
+  id: string; a: string; b: string; score: string; chase: string; over: string; status: FixtureStatus; note: string
+  date: string; day: string; time: string; stage: string; aOvers: string; bOvers: string; aBatting: boolean
+}
+export type LeaderRow = { name: string; team: string; value: string; sub: string; trend: string }
+export type Awards = {
+  batter: { name: string; team: string; runs: number; hs: number; sr: number; balls: number } | null
+  bowler: { name: string; team: string; wickets: number; overs: string; economy: number; runs: number } | null
+  allRounder: { name: string; team: string; impact: number; runs: number; wickets: number } | null
+}
+export type SquadPlayer = { name: string; captain: boolean; vice: boolean }
+export type TournamentData = { teams: TeamRow[]; fixtures: FixtureRow[]; batters: LeaderRow[]; bowlers: LeaderRow[]; fielders: LeaderRow[]; squads: Record<string, SquadPlayer[]>; awards: Awards; totalPlayers: number }
+
+const TEAM_COLORS: Record<string, string> = { ELD: "#377c60", BPH: "#bd7748", SAL: "#7770aa", INT: "#468a9a", OBS: "#ae6571" }
+const FALLBACK_COLORS = ["#377c60", "#bd7748", "#7770aa", "#468a9a", "#ae6571", "#8a7a3c"]
+export const teamColor = (short: string, index = 0) => TEAM_COLORS[short] ?? FALLBACK_COLORS[index % FALLBACK_COLORS.length]
+
+const formatNrr = (n: number) => (n > 0 ? `+${n.toFixed(2)}` : n < 0 ? `−${Math.abs(n).toFixed(2)}` : "0.00")
+const formatOvers = (balls: number) => `${Math.floor(balls / 6)}.${balls % 6}`
+const stageLabel = (stage: string) => (stage === "semi" ? "Semi-final" : stage === "final" ? "Final" : "League")
+
+function dateParts(iso: string) {
+  const d = new Date(iso)
+  const now = new Date()
+  const time = d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true }).toUpperCase()
+  const sameDay = (x: Date, y: Date) => x.toDateString() === y.toDateString()
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1)
+  const tomorrow = new Date(now); tomorrow.setDate(now.getDate() + 1)
+  const rel = sameDay(d, now) ? "TODAY" : sameDay(d, yesterday) ? "YESTERDAY" : sameDay(d, tomorrow) ? "TOMORROW" : null
+  const long = d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }).toUpperCase()
+  return {
+    date: `${rel ?? long} · ${time}`,
+    day: rel === "TODAY" ? "TODAY" : String(d.getDate()),
+    time: rel === "TODAY" ? time : d.toLocaleDateString("en-IN", { month: "short" }).toUpperCase(),
+  }
+}
+
+/** "Sales need 35 from 20 balls" in a chase, "eLab Development batting · 1st innings" otherwise. */
+function liveNote(m: any, current: any, inns: any[], teamsById: Map<string, { name: string }>) {
+  if (!m.batting_first) return "Toss and line-ups coming up"
+  if (!current) return `${teamsById.get(m.batting_first)?.name ?? "Team"} to bat first`
+  const bat = teamsById.get(current.batting_team)?.name ?? "Batting side"
+  if (current.innings === 2) {
+    const first = inns.find(i => i && i.innings === 1)
+    const need = (first?.runs ?? 0) + 1 - current.runs
+    const left = m.overs * 6 - current.legal_balls
+    return need > 0 ? `${bat} need ${need} run${need === 1 ? "" : "s"} from ${left} ball${left === 1 ? "" : "s"}` : `${bat} have reached the target`
+  }
+  const rr = current.legal_balls ? (current.runs / (current.legal_balls / 6)).toFixed(2) : "0.00"
+  return `${bat} batting · 1st innings · RR ${rr}`
+}
+
+export async function fetchTournamentData(): Promise<TournamentData> {
+  if (!supabase) throw new Error("Supabase is not configured")
+  const [teamsRes, pointsRes, playersRes, matchesRes, inningsRes, battingRes, bowlingRes, allRes, catchRes] = await Promise.all([
+    supabase.from("teams").select("id,name,short_name").order("name"),
+    supabase.from("points_table").select("*"),
+    supabase.from("players").select("id,team_id,name,is_captain,is_vice_captain").order("name"),
+    supabase.from("matches").select("*").order("scheduled_at"),
+    supabase.from("innings_totals").select("*"),
+    supabase.from("batting_stats").select("*").gt("runs", 0).order("runs", { ascending: false }).limit(3),
+    supabase.from("bowling_stats").select("*").gt("legal_balls", 0).order("wickets", { ascending: false }).order("economy").limit(3),
+    supabase.from("all_rounder_stats").select("*").gt("impact_score", 0).order("impact_score", { ascending: false }).limit(1),
+    supabase.from("all_rounder_stats").select("player_name,team_name,catches,impact_score").gt("catches", 0).order("catches", { ascending: false }).order("impact_score", { ascending: false }).limit(5),
+  ])
+  const firstError = [teamsRes, pointsRes, playersRes, matchesRes, inningsRes, battingRes, bowlingRes, allRes, catchRes].find(r => r.error)?.error
+  if (firstError) throw new Error(firstError.message)
+
+  const teamsById = new Map<string, { name: string; short: string }>()
+  for (const t of teamsRes.data!) teamsById.set(t.id, { name: t.name, short: t.short_name })
+  const points = new Map<string, any>(pointsRes.data!.map((p: any) => [p.team_id, p]))
+  const players = playersRes.data!
+
+  const teams: TeamRow[] = teamsRes.data!.map((t: any, i: number) => {
+    const p = points.get(t.id) ?? {}
+    const squad = players.filter((pl: any) => pl.team_id === t.id)
+    return {
+      name: t.name, short: t.short_name, color: teamColor(t.short_name, i),
+      captain: squad.find((pl: any) => pl.is_captain)?.name ?? "—", players: squad.length,
+      played: p.played ?? 0, won: p.won ?? 0, lost: p.lost ?? 0, tied: p.tied ?? 0, pts: p.points ?? 0,
+      nrr: formatNrr(Number(p.net_run_rate ?? 0)), _nrr: Number(p.net_run_rate ?? 0),
+    } as TeamRow & { _nrr: number }
+  }).sort((x: any, y: any) => y.pts - x.pts || y._nrr - x._nrr)
+
+  const innings = (inningsRes.data ?? []).filter((r: any) => r.innings === 1 || r.innings === 2) // super over shown via result note
+  const fixtures: FixtureRow[] = matchesRes.data!.map((m: any) => {
+    const a = teamsById.get(m.team_a)?.name ?? "TBD"
+    const b = teamsById.get(m.team_b)?.name ?? "TBD"
+    const inn = (teamId: string) => innings.find((r: any) => r.match_id === m.id && r.batting_team === teamId)
+    const ia = inn(m.team_a), ib = inn(m.team_b)
+    const status: FixtureStatus = m.status === "live" ? "LIVE" : m.status === "completed" ? "RESULT" : "UPCOMING"
+    const current = [ia, ib].filter(Boolean).sort((x: any, y: any) => y.innings - x.innings)[0]
+    const winner = m.winner_team_id ? teamsById.get(m.winner_team_id)?.name : null
+    const note = status === "RESULT" ? (m.result_note ?? (winner ? `${winner} won` : "Match tied"))
+      : status === "LIVE" ? liveNote(m, current, [ia, ib], teamsById)
+      : `${stageLabel(m.stage)} · ${m.overs} overs`
+    const over = status === "LIVE" ? `${current ? formatOvers(current.legal_balls) : "0.0"} / ${m.overs} ov`
+      : status === "RESULT" ? `${stageLabel(m.stage)} · ${m.overs} overs` : `${stageLabel(m.stage)} · ${m.overs} overs`
+    return {
+      id: m.id, a, b, status, note, over, stage: stageLabel(m.stage), ...dateParts(m.scheduled_at),
+      score: ia ? `${ia.runs}/${ia.wickets}` : "—", chase: ib ? `${ib.runs}/${ib.wickets}` : "—",
+      aOvers: ia ? formatOvers(ia.legal_balls) : "0.0", bOvers: ib ? formatOvers(ib.legal_balls) : "0.0",
+      aBatting: current ? current.batting_team === m.team_a : m.batting_first === m.team_a,
+    }
+  })
+
+  const batters: LeaderRow[] = battingRes.data!.map((r: any) => ({
+    name: r.player_name, team: r.team_name, value: String(r.runs),
+    sub: `${r.balls_faced} balls · HS ${r.highest_score}`, trend: `SR ${Number(r.strike_rate).toFixed(1)}`,
+  }))
+  const bowlers: LeaderRow[] = bowlingRes.data!.map((r: any) => ({
+    name: r.player_name, team: r.team_name, value: String(r.wickets),
+    sub: `${formatOvers(r.legal_balls)} overs · Econ ${Number(r.economy).toFixed(2)}`, trend: `${r.runs_conceded} runs`,
+  }))
+  const bt = battingRes.data![0], bw = bowlingRes.data![0], ar = allRes.data![0]
+  const awards: Awards = {
+    batter: bt ? { name: bt.player_name, team: bt.team_name, runs: bt.runs, hs: bt.highest_score, sr: Number(bt.strike_rate), balls: bt.balls_faced } : null,
+    bowler: bw ? { name: bw.player_name, team: bw.team_name, wickets: bw.wickets, overs: formatOvers(bw.legal_balls), economy: Number(bw.economy), runs: bw.runs_conceded } : null,
+    allRounder: ar ? { name: ar.player_name, team: ar.team_name, impact: ar.impact_score, runs: ar.runs, wickets: ar.wickets } : null,
+  }
+
+  const fielders: LeaderRow[] = catchRes.data!.map((r: any) => ({
+    name: r.player_name, team: r.team_name, value: String(r.catches), sub: `${r.catches * 10} fielding pts`, trend: `Impact ${r.impact_score}`,
+  }))
+  const squads: Record<string, SquadPlayer[]> = {}
+  for (const t of teamsRes.data!) squads[t.name] = players.filter((p: any) => p.team_id === t.id)
+    .map((p: any) => ({ name: p.name, captain: p.is_captain, vice: p.is_vice_captain }))
+    .sort((a, b) => Number(b.captain) - Number(a.captain) || Number(b.vice) - Number(a.vice))
+
+  return { teams, fixtures, batters, bowlers, fielders, squads, awards, totalPlayers: players.length }
+}
+
+/** Calls onChange whenever a match or delivery changes (requires Realtime on those tables). */
+export function subscribeToTournament(onChange: () => void) {
+  if (!supabase) return () => {}
+  const channel = supabase.channel("tournament-live")
+    .on("postgres_changes", { event: "*", schema: "public", table: "matches" }, onChange)
+    .on("postgres_changes", { event: "*", schema: "public", table: "balls" }, onChange)
+    .subscribe()
+  return () => { supabase!.removeChannel(channel) }
+}
