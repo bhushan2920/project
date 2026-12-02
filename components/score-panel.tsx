@@ -32,7 +32,7 @@ const NEEDS_FIELDER: WicketType[] = ["caught", "run_out", "stumped"]
 /** Same rules as the database trigger (supabase/automation.sql). */
 const WICKETS_FOR: Record<ExtraType, WicketType[]> = {
   // retired out only from "Normal": it is then saved as a retirement (not a ball), never as a delivery
-  none: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field", "retired_out"],
+  none: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field"],
   bye: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field"],
   legbye: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field"],
   wide: ["stumped", "run_out", "hit_wicket", "obstructing_field"],
@@ -80,6 +80,8 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   const [outId, setOutId] = useState("")
   const [fielder, setFielder] = useState("")
   const [toss, setToss] = useState({ toss_winner: "", batting_first: "" })
+  // "Retire batter" panel: retirements happen between deliveries and are never a ball
+  const [retire, setRetire] = useState<{ who: string; kind: "hurt" | "out" } | null>(null)
 
   const loadMatches = useCallback(async () => {
     if (!supabase) return
@@ -179,16 +181,17 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   }
 
   /* ---------- actions ---------- */
-  const record = async (runs: number) => {
+  const record = async (runs: number, retiredOutId?: string) => {
     if (!match || !battingTeam) return
-    const retiring = wicket === "retired_out"
+    const retiring = !!retiredOutId || wicket === "retired_out"
+    const outPlayer = retiredOutId ?? outId
     // a retirement is not a delivery: it needs the two batters, and reuses the current/last bowler
     const bowlerId = bowler || (retiring ? (lastLegal?.bowler_id ?? inningsBalls[inningsBalls.length - 1]?.bowler_id ?? fieldingSquad[0]?.id ?? "") : "")
     if (!striker || !nonStriker || !bowlerId) return setError(retiring ? "Pick both batters first." : "Pick the striker, non-striker and bowler first.")
     if (striker === nonStriker) return setError("Striker and non-striker must be different players.")
-    if (wicket && !outId) return setError("Choose which batter is out.")
-    if (wicket && !WICKETS_FOR[extra].includes(wicket)) return setError(`A batter cannot be ${WICKETS.find(w => w[0] === wicket)?.[1].toLowerCase()} off a ${EXTRAS.find(e => e[0] === extra)?.[1].toLowerCase()}.`)
-    if (wicket && STRIKER_ONLY.includes(wicket) && outId !== striker) return setError("Only the striker can be out that way.")
+    if (!retiring && wicket && !outId) return setError("Choose which batter is out.")
+    if (!retiring && wicket && !WICKETS_FOR[extra].includes(wicket)) return setError(`A batter cannot be ${WICKETS.find(w => w[0] === wicket)?.[1].toLowerCase()} off a ${EXTRAS.find(e => e[0] === extra)?.[1].toLowerCase()}.`)
+    if (!retiring && wicket && STRIKER_ONLY.includes(wicket) && outId !== striker) return setError("Only the striker can be out that way.")
     if ((extra === "bye" || extra === "legbye") && runs === 0) return setError("Byes / leg-byes need at least 1 run.")
     if (!retiring && bowlerLegal(bowler) >= bowlerMax && extra !== "wide" && extra !== "noball") return setError(innings > 2 ? "In a super over a bowler bowls only one over." : "This bowler has bowled the maximum overs.")
     if ((wicket === "caught" || wicket === "stumped") && !fielder) return setError(wicket === "caught" ? "Choose who took the catch — it counts toward their fielding points." : "Choose the wicket-keeper.")
@@ -197,7 +200,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
           match_id: match.id, innings, over_no: Math.floor(cur.legal / 6), ball_no: (cur.legal % 6) + 1,
           striker_id: striker, non_striker_id: nonStriker, bowler_id: bowlerId,
           runs_off_bat: 0, extra_type: "retired", extra_runs: 0,
-          wicket_type: wicket, player_out_id: outId, fielder_id: null,
+          wicket_type: "retired_out", player_out_id: outPlayer, fielder_id: null,
         }
       : {
           match_id: match.id, innings, over_no: Math.floor(cur.legal / 6), ball_no: (cur.legal % 6) + 1,
@@ -210,10 +213,24 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
         }
     const ok = await run(() => supabase!.from("balls").insert(ball))
     if (!ok) return
+    if (retiring) { setRetire(null); setNotice(`${players.find(p => p.id === outPlayer)?.name} retired out — not counted as a ball. Pick the new batter.`) }
     const legalAfter = cur.legal + (isLegal(ball) ? 1 : 0)
     const next = afterBall(ball, legalAfter)
     setStriker(next.striker); setNonStriker(next.nonStriker); setBowler(retiring ? bowler : next.bowler); resetDraft()
     await loadBalls(match.id); onChanged()
+  }
+
+  const confirmRetire = async () => {
+    if (!retire?.who) return setError("Choose which batter is retiring.")
+    const name = players.find(p => p.id === retire.who)?.name
+    if (retire.kind === "out") {
+      if (!confirm(`${name} retired OUT?\n\nCounts as a wicket, but NOT as a ball. They cannot bat again in this innings.`)) return
+      return record(0, retire.who)
+    }
+    // retired hurt: not out and not a ball, nothing to save; just free the crease (they can return later)
+    if (retire.who === striker) setStriker(""); else setNonStriker("")
+    setRetire(null)
+    setNotice(`${name} retired hurt — not out, not a ball. Pick the new batter. ${name} can come back in later.`)
   }
 
   const removeBall = async (b: Ball) => {
@@ -357,6 +374,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
       </div>
     </div>
 
+    {notice && <div className="admin-msg ok"><span>{notice}</span><button onClick={() => setNotice(null)} aria-label="Dismiss"><X size={14}/></button></div>}
     {thisOver.length > 0 && <div className="this-over"><small>This over</small>{thisOver.map(b => <span key={b.id} title={ballDescription(b)} className={`ball-chip ${b.wicket_type ? "is-w" : b.runs_off_bat >= 4 ? "is-b" : ""}`}>{ballLabel(b)}</span>)}</div>}
     {error && <div className="admin-msg error"><span>{error}</span><button onClick={() => setError(null)} aria-label="Dismiss"><X size={14}/></button></div>}
 
@@ -380,6 +398,21 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
         <button className="icon-btn swap" aria-label="Swap strike" title="Swap strike" onClick={() => { setStriker(nonStriker); setNonStriker(striker) }}><ArrowLeftRight size={16}/></button>
         <label>Non-striker<select value={nonStriker} onChange={e => setNonStriker(e.target.value)}><option value="">Select batter</option>{availableBatters.map(p => <option key={p.id} value={p.id} disabled={p.id === striker}>{p.name}</option>)}</select></label>
         <label className="full">Bowler{cur.legal % 6 === 0 && cur.legal > 0 && !bowler && <em className="hint"> — new over, pick bowler</em>}<select value={bowler} onChange={e => setBowler(e.target.value)}><option value="">Select bowler</option>{fieldingSquad.map(p => { const used = bowlerLegal(p.id); const full = used >= bowlerMax; return <option key={p.id} value={p.id} disabled={full || p.id === previousOverBowler}>{p.name} · {overs(used)} ov{full ? " (max)" : p.id === previousOverBowler ? " (bowled last over)" : ""}</option> })}</select></label>
+        {!retire
+          ? <button className="btn-ghost retire-btn full" disabled={busy || (!striker && !nonStriker)} onClick={() => setRetire({ who: striker || nonStriker, kind: "hurt" })}>Retire batter (hurt / out) — not a ball</button>
+          : <div className="retire-panel full">
+              <b>Retire a batter</b>
+              <div className="chip-row">
+                <button className={`chip ${retire.kind === "hurt" ? "on" : ""}`} onClick={() => setRetire({ ...retire, kind: "hurt" })}>Retired hurt</button>
+                <button className={`chip wicket ${retire.kind === "out" ? "on" : ""}`} onClick={() => setRetire({ ...retire, kind: "out" })}>Retired out</button>
+              </div>
+              <label>Batter<select value={retire.who} onChange={e => setRetire({ ...retire, who: e.target.value })}>
+                <option value="">Select batter</option>
+                {[striker, nonStriker].filter(Boolean).map(id => <option key={id} value={id}>{players.find(p => p.id === id)?.name}{id === striker ? " (striker)" : " (non-striker)"}</option>)}
+              </select></label>
+              <small className="muted">{retire.kind === "hurt" ? "Not out and not a ball. The batter leaves and can bat again later in this innings." : "Counts as a wicket but NOT as a ball. No runs, and the over does not change."}</small>
+              <div className="tie-actions"><button className="btn-ghost" onClick={() => setRetire(null)}>Cancel</button><button className="btn-primary" disabled={busy || !retire.who} onClick={confirmRetire}>Confirm {retire.kind === "hurt" ? "retired hurt" : "retired out"}</button></div>
+            </div>}
       </div>
 
       <div className="admin-card">

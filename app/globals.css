@@ -387,3 +387,6 @@
 .result-preview small{display:block;font-size:11px;font-weight:700;letter-spacing:.4px;color:#5d7f93;text-transform:uppercase}
 .result-preview b{display:block;font-size:18px;color:#155b84;margin-top:4px}
 .tie-actions .btn-ghost,.tie-actions .btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.retire-btn{width:100%;border-style:dashed;color:#5d635c}
+.retire-panel{display:flex;flex-direction:column;gap:10px;border:1px solid #efd9b8;background:#fffaf2;border-radius:10px;padding:12px}
+.retire-panel>b{font-size:14px}
