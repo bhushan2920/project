@@ -461,3 +461,25 @@ label.season-select{position:relative;cursor:pointer}
 .brand-text b{-webkit-line-clamp:2;font-size:15px;line-height:1.15;white-space:normal}
 .brand{gap:6px}
 .brand-lockup{flex:1}
+
+/* ---- tournament visibility (admin) ---- */
+.tag.tag-default{background:#fff4d6;color:#8a5a00}
+.tag.tag-hidden{background:#f1f1f3;color:#5b5e66}
+.icon-btn.on{color:#c98a00}
+.viewer-settings{display:flex;flex-direction:column;gap:10px}
+.viewer-settings h3{display:flex;align-items:center;gap:8px;margin:0}
+.viewer-settings p{margin:0}
+.viewer-settings label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;max-width:460px}
+.viewer-settings select{width:100%}
+.admin-form .check-row{flex-direction:row;align-items:center;gap:8px;font-weight:500}
+.admin-form .check-row input{width:auto;min-height:0}
+@media (max-width:640px){.viewer-settings label{max-width:none}}
+
+/* ---- admin form labels: "(optional)" stays on the label line so inputs line up ---- */
+.admin label{flex-direction:row;flex-wrap:wrap;align-items:baseline;column-gap:5px;row-gap:6px}
+.admin label>input:not([type=checkbox]),.admin label>select,.admin label>textarea,.admin label>.logo-input,.admin label>.dlg-error{flex:1 0 100%}
+.admin label .optional{font-size:11px}
+.form-grid{align-items:end}
+.form-grid .span-3{grid-column:1/-1}
+.admin-form .check-row{flex-wrap:nowrap;align-items:center;font-size:13px;color:#3d443d}
+.admin-form .check-row>input{flex:0 0 auto;width:16px;height:16px;margin:0}

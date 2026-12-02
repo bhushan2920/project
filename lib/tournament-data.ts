@@ -54,13 +54,19 @@ function liveNote(m: any, current: any, inns: any[], teamsById: Map<string, { na
   return `${bat} batting · 1st innings · RR ${rr}`
 }
 
-export type Tournament = { id: string; name: string; season: string | null; status: "upcoming" | "active" | "completed"; created_at: string; logo_url?: string | null }
+export type Tournament = { id: string; name: string; season: string | null; status: "upcoming" | "active" | "completed"; created_at: string; logo_url?: string | null
+  /** Listed for everyone (false = admins only). Missing = older database, treated as public. */
+  is_public?: boolean
+  /** Opens first for viewers. */
+  is_featured?: boolean
+}
 
-/** All tournaments, newest first. Returns [] if the tournaments table does not exist yet (automation.sql not run). */
+/** All tournaments the caller can see, newest first. Returns [] if the tournaments table does not exist yet (automation.sql not run). */
 export async function fetchTournaments(): Promise<Tournament[]> {
   if (!supabase) return []
-  let res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url").order("created_at", { ascending: false })
-  // logo_url column missing (latest automation.sql not run yet): load without it
+  let res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url,is_public,is_featured").order("created_at", { ascending: false })
+  // newer columns missing (latest automation.sql not run yet): load without them
+  if (res.error && /is_public|is_featured/.test(res.error.message)) res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url").order("created_at", { ascending: false }) as typeof res
   if (res.error && /logo_url/.test(res.error.message)) res = await supabase.from("tournaments").select("id,name,season,status,created_at").order("created_at", { ascending: false }) as typeof res
   if (res.error) { if (!/tournaments/.test(res.error.message)) console.error(res.error.message); return [] }
   return res.data as Tournament[]

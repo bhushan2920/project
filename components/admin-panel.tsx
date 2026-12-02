@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
-import { CalendarPlus, Check, ChevronDown, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
+import { CalendarPlus, Check, ChevronDown, Eye, EyeOff, Star, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
 import { supabase } from "@/lib/supabase"
 import { teamColor, type Tournament } from "@/lib/tournament-data"
 import { useDialog } from "@/components/dialog"
@@ -111,7 +111,7 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
   onTournamentsChanged: () => Promise<void> | void; onSelect: (id: string) => void
 }) {
   const dlg = useDialog()
-  const [form, setForm] = useState({ name: "", season: "", status: "active", copyFrom: "", logo: "" })
+  const [form, setForm] = useState({ name: "", season: "", status: "active", copyFrom: "", logo: "", hidden: false })
   const [edit, setEdit] = useState<{ id: string; name: string; season: string; logo: string } | null>(null)
   const validLogo = (u: string) => !u.trim() || /^https?:\/\/\S+$/i.test(u.trim())
 
@@ -122,7 +122,7 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
     try {
       if (!validLogo(form.logo)) throw new Error("The logo must be a web address starting with http:// or https://")
       const { data: t, error } = await supabase!.from("tournaments")
-        .insert({ name: form.name.trim(), season: form.season.trim() || null, status: form.status, ...(form.logo.trim() ? { logo_url: form.logo.trim() } : {}) }).select("id").single()
+        .insert({ name: form.name.trim(), season: form.season.trim() || null, status: form.status, ...(form.logo.trim() ? { logo_url: form.logo.trim() } : {}), ...(form.hidden ? { is_public: false } : {}) }).select("id").single()
       if (error) throw new Error(/relation .*tournaments/.test(error.message) ? "Run supabase/automation.sql in Supabase first — it adds tournaments." : error.message)
       let copied = ""
       if (form.copyFrom) {
@@ -142,7 +142,7 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
         }
       }
       setMessage({ kind: "ok", text: `Tournament “${form.name.trim()}” created${copied}. It is now selected — add teams and schedule matches.` })
-      setForm({ name: "", season: "", status: "active", copyFrom: "", logo: "" })
+      setForm({ name: "", season: "", status: "active", copyFrom: "", logo: "", hidden: false })
       await onTournamentsChanged(); onSelect(t.id)
     } catch (err) {
       setMessage({ kind: "error", text: err instanceof Error ? err.message : String(err) })
@@ -150,8 +150,41 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
   }
 
   const refresh = async () => { await onTournamentsChanged() }
+  const needSql = (r: { error: { message: string } | null }) =>
+    r.error && /is_public|is_featured/.test(r.error.message) ? { error: { message: "Run the latest supabase/automation.sql in Supabase first — it adds tournament visibility." } } : r
+  const featured = tournaments.find(t => t.is_featured) ?? null
+  const hiddenCount = tournaments.filter(t => t.is_public === false).length
+
+  /** Makes this the tournament viewers see first (and makes sure it is visible). id null = no default. */
+  const setDefault = async (id: string | null) => {
+    const name = tournaments.find(t => t.id === id)?.name
+    const ok = await run(id ? `${name} now opens first for everyone` : "No default tournament — viewers get the active one", async () => {
+      const a = needSql(await supabase!.from("tournaments").update({ is_featured: false }).eq("is_featured", true))
+      if (a.error || !id) return a
+      return needSql(await supabase!.from("tournaments").update({ is_featured: true, is_public: true }).eq("id", id))
+    })
+    if (ok) await refresh()
+  }
+  const setVisible = async (t: Tournament, visible: boolean) => {
+    if (!visible && !(await dlg.confirm({ title: `Hide “${t.name}”?`, message: "Viewers and referees will no longer see this tournament, its fixtures or scores in the tournament list. Admins still see it. You can make it visible again any time.", confirmLabel: "Hide tournament", tone: "danger" }))) return
+    const ok = await run(visible ? `${t.name} is visible to everyone` : `${t.name} is hidden from viewers`, async () =>
+      needSql(await supabase!.from("tournaments").update(visible ? { is_public: true } : { is_public: false, is_featured: false }).eq("id", t.id)))
+    if (ok) await refresh()
+  }
 
   return <>
+    <section className="admin-card viewer-settings">
+      <h3><Eye size={16}/> What everyone sees</h3>
+      <p className="muted">Choose the tournament the live site opens with for viewers. Hidden tournaments are only visible to admins.</p>
+      <label>Opens first for viewers
+        <select value={featured?.id ?? ""} disabled={busy || tournaments.length === 0} onChange={e => setDefault(e.target.value || null)}>
+          <option value="">Automatic (the active tournament)</option>
+          {tournaments.map(t => <option key={t.id} value={t.id}>{t.name}{t.season ? ` (${t.season})` : ""}{t.is_public === false ? " · hidden" : ""}</option>)}
+        </select>
+      </label>
+      <small className="muted">{tournaments.length - hiddenCount} visible · {hiddenCount} hidden. Viewers who already picked a tournament on their device keep their choice.</small>
+    </section>
+
     <form className="admin-card admin-form" onSubmit={create}>
       <h3><Plus size={16}/> Create tournament</h3>
       <div className="form-grid">
@@ -159,7 +192,8 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
         <label>Season <span className="optional">(optional)</span><input maxLength={20} value={form.season} onChange={e => setForm({ ...form, season: e.target.value })} placeholder="2026"/></label>
         <label>Status<select value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
         <label className="span-2">Logo image URL <span className="optional">(optional)</span><span className="logo-input">{form.logo.trim() && validLogo(form.logo) && <img src={form.logo.trim()} alt="Logo preview"/>}<input type="url" value={form.logo} onChange={e => setForm({ ...form, logo: e.target.value })} placeholder="https://…/logo.png"/></span></label>
-        <label className="span-2">Copy teams & players from <span className="optional">(optional)</span><select value={form.copyFrom} onChange={e => setForm({ ...form, copyFrom: e.target.value })}><option value="">Start empty</option>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+        <label className="span-3">Copy teams & players from <span className="optional">(optional)</span><select value={form.copyFrom} onChange={e => setForm({ ...form, copyFrom: e.target.value })}><option value="">Start empty</option>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+        <label className="span-3 check-row"><input type="checkbox" checked={form.hidden} onChange={e => setForm({ ...form, hidden: e.target.checked })}/> Keep hidden from viewers until it is ready <span className="optional">(admins only)</span></label>
       </div>
       <button className="btn-primary" disabled={busy}>Create tournament</button>
     </form>
@@ -177,8 +211,12 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
             </form>
           : <>
               {t.logo_url ? <img className="t-logo" src={t.logo_url} alt=""/> : <span className="t-logo t-logo-empty"><Trophy size={16}/></span>}
-              <span className="grow"><b>{t.name}{t.id === currentId && <em className="tag">Selected</em>}</b><small className="muted">{t.season ? `Season ${t.season} · ` : ""}created {new Date(t.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</small></span>
+              <span className="grow"><b>{t.name}{t.id === currentId && <em className="tag">Selected</em>}{t.is_featured && <em className="tag tag-default">Default</em>}{t.is_public === false && <em className="tag tag-hidden">Hidden</em>}</b><small className="muted">{t.season ? `Season ${t.season} · ` : ""}created {new Date(t.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</small></span>
               <select aria-label="Status" value={t.status} disabled={busy} onChange={async e => { if (await run(`${t.name} is now ${e.target.value}`, () => supabase!.from("tournaments").update({ status: e.target.value }).eq("id", t.id))) await refresh() }}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <button className={`icon-btn ${t.is_featured ? "on" : ""}`} disabled={busy} onClick={() => setDefault(t.is_featured ? null : t.id)}
+                aria-label={t.is_featured ? `Stop opening ${t.name} first` : `Open ${t.name} first for viewers`} title={t.is_featured ? "Default for viewers (tap to clear)" : "Make default for viewers"}><Star size={16} fill={t.is_featured ? "currentColor" : "none"}/></button>
+              <button className="icon-btn" disabled={busy} onClick={() => setVisible(t, t.is_public === false)}
+                aria-label={t.is_public === false ? `Show ${t.name} to everyone` : `Hide ${t.name} from viewers`} title={t.is_public === false ? "Hidden — tap to show to everyone" : "Visible to everyone — tap to hide"}>{t.is_public === false ? <EyeOff size={16}/> : <Eye size={16}/>}</button>
               {t.id !== currentId && <button className="btn-ghost" onClick={() => onSelect(t.id)}>Open</button>}
               <button className="icon-btn" onClick={() => setEdit({ id: t.id, name: t.name, season: t.season ?? "", logo: t.logo_url ?? "" })} aria-label={`Edit ${t.name}`}><Pencil size={16}/></button>
               <button className="icon-btn danger" disabled={busy} aria-label={`Delete ${t.name}`} onClick={async () => {

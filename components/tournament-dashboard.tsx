@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react"
 import AdminPanel from "@/components/admin-panel"
 import ScorePanel from "@/components/score-panel"
 import MatchCentre from "@/components/match-centre"
-import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, ChevronDown, ChevronRight, CircleHelp, ClipboardPen, Crown, Flag, House, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Trophy, Users, X } from "lucide-react"
+import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, ChevronDown, ChevronRight, CircleHelp, ClipboardPen, EyeOff, Crown, Flag, House, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Trophy, Users, X } from "lucide-react"
 import { isSupabaseConfigured } from "@/lib/supabase"
 import { signOut, useAuth } from "@/lib/auth"
 import SignInDialog from "@/components/sign-in-dialog"
@@ -80,10 +80,12 @@ export default function TournamentDashboard() {
     setTournamentId(prev => {
       const saved = prev ?? (typeof window !== "undefined" ? localStorage.getItem("tournamentId") : null)
       if (saved && list.some(t => t.id === saved)) return saved
-      return (list.find(t => t.status === "active") ?? list[0])?.id ?? null
+      // first visit: the tournament the admin set as default, else the active one
+      return (list.find(t => t.is_featured) ?? list.find(t => t.status === "active" && t.is_public !== false) ?? list[0])?.id ?? null
     })
   }, [])
-  useEffect(() => { loadTournaments() }, [loadTournaments])
+  // reload on sign-in / sign-out: admins also see hidden tournaments
+  useEffect(() => { loadTournaments() }, [loadTournaments, session?.user.id])
   useEffect(() => { document.title = current ? `${current.name} · Cricket` : "Cricket Tournament" }, [current])
 
   const load = useCallback(async () => {
@@ -124,7 +126,7 @@ export default function TournamentDashboard() {
       <div className="brand"><div className="brand-lockup"><span className="brand-icon"><CricketBallIcon/></span><span className="brand-text"><b>Cricket Tournaments</b><small>LIVE SCORES &amp; STATS</small></span></div><button className="mobile-close" onClick={() => setMobileMenu(false)} aria-label="Close navigation"><X size={18}/></button></div>
       <div className="season-label">TOURNAMENT</div>{tournaments.length > 0
         ? <label className="season-select"><TournamentLogo t={current}/><span className="season-pick"><b>{current?.name ?? "Choose tournament"}</b><small>{tournaments.length > 1 ? "Tap to switch" : current?.season ? `Season ${current.season}` : "Tournament"}</small></span><ChevronDown size={15}/>
-            <select aria-label="Choose tournament" value={tournamentId ?? ""} onChange={e => { chooseTournament(e.target.value); setMobileMenu(false) }}>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}{t.season ? ` (${t.season})` : ""}{t.status === "completed" ? " · completed" : t.status === "upcoming" ? " · upcoming" : ""}</option>)}</select>
+            <select aria-label="Choose tournament" value={tournamentId ?? ""} onChange={e => { chooseTournament(e.target.value); setMobileMenu(false) }}>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}{t.season ? ` (${t.season})` : ""}{t.status === "completed" ? " · completed" : t.status === "upcoming" ? " · upcoming" : ""}{t.is_public === false ? " · hidden" : ""}</option>)}</select>
           </label>
         : <div className="season-select"><span className="season-icon"><Trophy size={16}/></span><span><b>Cricket Tournament</b><small>{isAdmin ? "Create one in Manage tournament" : "No tournament yet"}</small></span></div>}
       <div className="nav-caption">MENU</div><nav className="main-nav" aria-label="Main navigation">{nav.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${tab === label ? "active" : ""}`} onClick={() => { setTab(label); setMobileMenu(false) }}><Icon size={17}/>{label}{label === "Fixtures" && <span className="nav-count">{fixtures.length}</span>}</button>)}</nav>
@@ -137,6 +139,7 @@ export default function TournamentDashboard() {
       <header className="topbar"><div className="topbar-start"><button className="mobile-menu-btn" onClick={() => setMobileMenu(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="crumb">Tournament <ChevronRight size={14}/> <b>{tab}</b></div></div><div className="top-actions"><span className="season-chip" title={loadError ?? undefined}><span/> {sourceLabel}</span><button className="icon-button" aria-label="Search" onClick={() => setTab("Fixtures")}><Search size={17}/></button>{session ? <button className="login-button" onClick={() => signOut()}>{roleLabel} · Sign out <LogOut size={14}/></button> : <button className="login-button" onClick={() => setShowSignIn(true)}>Sign in <ArrowRight size={14}/></button>}</div></header>
       <div className="content-wrap">
         {source === "demo" && <div className="demo-warning"><CircleHelp size={16}/><span>{isSupabaseConfigured ? `Could not load from Supabase (${loadError ?? "unknown error"}). Showing demo data.` : "Supabase is not configured. Showing demo data — add keys to .env.local."}</span></div>}
+        {isAdmin && current?.is_public === false && <div className="demo-warning"><EyeOff size={16}/><span><b>{current.name}</b> is hidden — only admins can see it. Make it visible in Manage tournament → Tournaments.</span></div>}
         {tab === "Home" && <>
           <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> {current?.status === "completed" ? "FINAL STANDINGS" : "TOURNAMENT"}</div><h1 className="home-title">{current?.logo_url && <img src={current.logo_url} alt="" className="home-logo"/>}<span className="home-name">{current?.name ?? "Cricket Tournament"}</span></h1><p>{current ? `${current.season ? `Season ${current.season} · ` : ""}${current.status === "completed" ? "Completed" : current.status === "upcoming" ? "Starting soon" : "Fixtures, live scores, points table and player stats."}` : "Fixtures, live scores, points table and player stats."}</p></div><button className="outline-button" onClick={() => setTab("Fixtures")}><CalendarDays size={15}/> View fixtures</button></div>
           <div className="stat-strip"><div className="mini-stat"><span className="mini-icon live-icon"><Activity size={17}/></span><span><b>{pad(counts.LIVE)}</b><small>Live match</small></span>{counts.LIVE > 0 && <span className="mini-delta live-text"><i/> LIVE</span>}</div><div className="mini-stat"><span className="mini-icon"><Users size={17}/></span><span><b>{pad(teams.length)}</b><small>Teams</small></span><span className="mini-delta">{totalPlayers} players</span></div><div className="mini-stat"><span className="mini-icon"><Flag size={17}/></span><span><b>{pad(completed.length)}<span className="stat-muted"> / {fixtures.length}</span></b><small>Matches played</small></span><span className="mini-delta"><ArrowUpRight size={14}/> {playedPct}%</span></div><div className="mini-stat"><span className="mini-icon"><Trophy size={17}/></span><span><b>{leader && leader.played > 0 ? leader.short : "—"}</b><small>Table leaders</small></span><span className="mini-delta">{leader?.pts ?? 0} pts</span></div></div>

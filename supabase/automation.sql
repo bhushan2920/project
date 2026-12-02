@@ -52,6 +52,16 @@ create policy tournaments_admin_write on public.tournaments for all to authentic
 -- optional logo per tournament (image URL)
 alter table public.tournaments add column if not exists logo_url text;
 
+-- what viewers see: is_public = listed for everyone; is_featured = opens first for viewers (only one)
+alter table public.tournaments add column if not exists is_public boolean not null default true;
+alter table public.tournaments add column if not exists is_featured boolean not null default false;
+create unique index if not exists tournaments_one_featured on public.tournaments (is_featured) where is_featured;
+alter table public.tournaments drop constraint if exists tournaments_featured_public;
+alter table public.tournaments add constraint tournaments_featured_public check (not is_featured or is_public);
+-- hidden tournaments are visible to admins only
+drop policy if exists tournaments_read_all on public.tournaments;
+create policy tournaments_read_all on public.tournaments for select using (is_public or public.is_admin());
+
 -- first tournament holds everything that already exists (only created when there are none yet)
 insert into public.tournaments (name, season)
 select 'BPHT Tournament', '2025-26' where not exists (select 1 from public.tournaments);
