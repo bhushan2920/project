@@ -383,3 +383,7 @@
 .mc-super{margin:0;font-size:13px;background:#fffaf2;border:1px solid #efd9b8;border-radius:10px;padding:8px 12px}
 .mc-super b{color:#967650;margin-right:6px}
 .optional{font-weight:400;color:#90958f}
+.result-preview{background:#eaf3f8;border:1px dashed #9cc3da;border-radius:12px;padding:12px 14px}
+.result-preview small{display:block;font-size:11px;font-weight:700;letter-spacing:.4px;color:#5d7f93;text-transform:uppercase}
+.result-preview b{display:block;font-size:18px;color:#155b84;margin-top:4px}
+.tie-actions .btn-ghost,.tie-actions .btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:6px}

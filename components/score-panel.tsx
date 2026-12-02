@@ -202,7 +202,6 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     const next = afterBall(ball, legalAfter)
     setStriker(next.striker); setNonStriker(next.nonStriker); setBowler(next.bowler); resetDraft()
     await loadBalls(match.id); onChanged()
-    if (innings === 2 || innings === 4) await checkFinished(match.id)
   }
 
   const removeBall = async (b: Ball) => {
@@ -229,18 +228,49 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     }
   }
 
-  /** The database closes the match automatically when the chase ends; leave the scorer screen when it does. */
-  const checkFinished = async (matchId: string) => {
-    const { data } = await supabase!.from("matches").select("status,result_note").eq("id", matchId).single()
-    if (data?.status === "completed") {
-      setNotice(`Match complete — ${data.result_note ?? "result saved"}. Points table and stats are updated.`)
-      setSelectedId(null); await loadMatches()
+  /** Result worked out from the balls (same rules as the database). Nothing is saved until it is confirmed. */
+  const previewResult = () => {
+    if (!match || !match.batting_first) return null
+    const chasing = otherSide!
+    const chasingSquad = players.filter(p => p.team_id === chasing).length
+    if (superOver && balls.some(b => b.innings === 4)) {
+      const so2 = summary(4)
+      if (so2.runs > so1.runs) return { winner: match.batting_first, tied: false, note: `${teamName(match.batting_first)} won the super over (${so2.runs}/${so2.wickets} vs ${so1.runs}/${so1.wickets})` }
+      if (so1.runs > so2.runs) return { winner: chasing, tied: false, note: `${teamName(chasing)} won the super over (${so1.runs}/${so1.wickets} vs ${so2.runs}/${so2.wickets})` }
+      return { winner: null, tied: true, note: `Super over tied (${so1.runs} each)` }
     }
+    if (second.runs > first.runs) { const w = Math.max(0, chasingSquad - 1 - second.wickets); return { winner: chasing, tied: false, note: `${teamName(chasing)} won by ${w} wicket${w === 1 ? "" : "s"}` } }
+    if (first.runs > second.runs) { const r = first.runs - second.runs; return { winner: match.batting_first, tied: false, note: `${teamName(match.batting_first)} won by ${r} run${r === 1 ? "" : "s"}` } }
+    return { winner: null, tied: true, note: "Match tied" }
   }
 
-  /** Admin decision for a tied match: share points 1–1 or play a super over. */
+  /** Confirm and save the result (admin or this match's referee). force = end now although unfinished. */
+  const submitResult = async (force = false) => {
+    if (!match) return
+    const preview = previewResult()
+    const question = force
+      ? "End the match now? It will be saved as NO RESULT (1 point each). An admin can change the winner later in Manage tournament → Matches."
+      : `Submit the final result?\n\n${preview?.note ?? ""}\n\nAfter submitting, the points table and stats update and the match can no longer be scored.`
+    if (!confirm(question)) return
+    const ok = await run(async () => {
+      const r = await supabase!.rpc("finish_match", { p_match_id: match.id, p_force: force })
+      // automation.sql not installed yet: admins can still save directly
+      if (r.error && /function|schema cache/i.test(r.error.message)) {
+        if (!isAdmin) return { error: { message: "Ask the admin to run supabase/automation.sql so referees can submit results." } }
+        return supabase!.from("matches").update(force
+          ? { status: "completed", winner_team_id: null, result_note: "Match ended early — no result (1 point each)" }
+          : { status: "completed", winner_team_id: preview?.winner ?? null, result_note: preview?.note ?? null }).eq("id", match.id)
+      }
+      return r
+    })
+    if (!ok) return
+    setNotice(`Result saved — ${force ? "Match ended early, no result" : preview?.note}. Points table and stats are updated.`)
+    setSelectedId(null); await loadMatches(); onChanged()
+  }
+
+  /** Tied match: share points 1–1 or play a super over (admin or this match's referee). */
   const resolveTie = async (m: Match, choice: "shared" | "super_over") => {
-    const msg = choice === "shared" ? "Share the points? Each team gets 1 point." : "Start a super over? 1 over and 2 wickets per side; the team that batted second bats first."
+    const msg = choice === "shared" ? "Save the tie and share the points? Each team gets 1 point." : "Start a super over? 1 over and 2 wickets per side; the team that batted second bats first."
     if (!confirm(msg)) return
     const ok = await run(async () => {
       const r = await supabase!.rpc("resolve_tie", { p_match_id: m.id, p_choice: choice })
@@ -248,31 +278,10 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
       return r
     })
     if (!ok) return
-    setNotice(choice === "shared" ? "Points shared — 1 point each. The points table is updated." : "Super over started. Score it below.")
     await loadMatches(); onChanged()
-    if (choice === "super_over") { setSelectedId(m.id); const list = await loadBalls(m.id); setInnings(3); restoreFrom(list, 3) }
+    if (choice === "super_over") { setNotice("Super over started. Score it below."); setSelectedId(m.id); const list = await loadBalls(m.id); setInnings(3); restoreFrom(list, 3) }
+    else { setNotice("Tie saved — points shared, 1 each. The points table is updated."); setSelectedId(null) }
   }
-
-  const finishMatch = async () => {
-    if (!match || !match.batting_first) return
-    const chasing = otherSide!
-    const chasingSquad = players.filter(p => p.team_id === chasing).length
-    let winner: string | null = null, note = "Match tied"
-    if (superOver && balls.some(b => b.innings === 4)) {
-      const so2 = summary(4)
-      if (so2.runs > so1.runs) { winner = match.batting_first; note = `${teamName(match.batting_first)} won the super over (${so2.runs}/${so2.wickets} vs ${so1.runs}/${so1.wickets})` }
-      else if (so1.runs > so2.runs) { winner = chasing; note = `${teamName(chasing)} won the super over (${so1.runs}/${so1.wickets} vs ${so2.runs}/${so2.wickets})` }
-      else note = `Super over tied (${so1.runs} each)`
-    }
-    else if (second.runs > first.runs) { winner = chasing; const w = Math.max(0, chasingSquad - 1 - second.wickets); note = `${teamName(chasing)} won by ${w} wicket${w === 1 ? "" : "s"}` }
-    else if (first.runs > second.runs) { winner = match.batting_first; const r = first.runs - second.runs; note = `${teamName(match.batting_first)} won by ${r} run${r === 1 ? "" : "s"}` }
-    const edited = prompt("Result note (you can edit it):", note)
-    if (edited === null) return
-    if (await run(() => supabase!.from("matches").update({ status: "completed", winner_team_id: winner, result_note: edited.trim() || note }).eq("id", match.id))) {
-      setSelectedId(null); await loadMatches(); onChanged()
-    }
-  }
-
   /* ---------- views ---------- */
   if (!loaded) return <p className="muted">Loading matches…</p>
 
@@ -340,14 +349,18 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     {error && <div className="admin-msg error"><span>{error}</span><button onClick={() => setError(null)} aria-label="Dismiss"><X size={14}/></button></div>}
 
     {inningsOver ? <div className="admin-card admin-form">
-      <h3><Flag size={16}/> {innings === 1 ? "1st innings complete" : innings === 3 ? "Super over: 1st side done" : innings === 2 && mainTied && !superOver ? "Match tied!" : "Match complete"}</h3>
+      <h3><Flag size={16}/> {innings === 1 ? "1st innings complete" : innings === 3 ? "Super over: 1st side done" : innings === 2 && mainTied && !superOver ? "Scores level — match tied!" : "Last ball done — check and confirm"}</h3>
       {innings === 1 || innings === 3
         ? <><p className="muted">{teamName(fieldingTeam)} need {cur.runs + 1} to win{innings === 3 ? " the super over" : ""}.</p><button className="btn-primary" onClick={() => { const n = (innings + 1) as Inn; setInnings(n); restoreFrom(balls, n) }}>{innings === 1 ? "Start 2nd innings" : "Start 2nd super over"}</button></>
-        : innings === 2 && mainTied && !superOver
-          ? <div className="tie-actions"><button className="btn-ghost" disabled={busy} onClick={() => resolveTie(match, "shared")}>Share points (1–1)</button><button className="btn-primary" disabled={busy} onClick={() => resolveTie(match, "super_over")}>Play super over</button></div>
-        : isAdmin ? <button className="btn-primary" disabled={busy} onClick={finishMatch}><Trophy size={15}/> Finish match & save result</button>
-          : <p className="muted">The result is saved automatically. Ask an admin if it needs changing.</p>}
-      <p className="muted">Made a mistake? Delete the wrong ball below and it reopens.</p>
+        : <>
+          <div className="result-preview"><small>Result (not saved yet)</small><b>{previewResult()?.note}</b></div>
+          <p className="muted">Check the last balls below. If something is wrong, use <b>Undo last ball</b> or tap a ball to delete it, then score it again.</p>
+          {innings === 2 && mainTied && !superOver
+            ? <div className="tie-actions"><button className="btn-ghost" disabled={busy} onClick={() => resolveTie(match, "shared")}>Share points (1–1)</button><button className="btn-primary" disabled={busy} onClick={() => resolveTie(match, "super_over")}>Play super over</button></div>
+            : innings === 4 && previewResult()?.tied
+              ? <div className="tie-actions"><button className="btn-primary" disabled={busy} onClick={() => resolveTie(match, "shared")}>Save tie — share points (1–1)</button></div>
+              : <div className="tie-actions"><button className="btn-ghost" disabled={busy || !inningsBalls.length} onClick={undo}><RotateCcw size={15}/> Undo last ball</button><button className="btn-primary" disabled={busy} onClick={() => submitResult(false)}><Trophy size={15}/> Confirm & submit result</button></div>}
+        </>}
     </div> : <>
       <div className="admin-card players-pick">
         {(!striker || !nonStriker) && cur.legal + inningsBalls.length > 0 && <p className="hint full">{cur.wickets > 0 && inningsBalls[inningsBalls.length - 1]?.wicket_type ? "Wicket! Choose the new batter." : "Choose both batters."}</p>}
@@ -390,6 +403,6 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
       <p className="muted">Tap any ball to delete it and correct the score.</p>
     </div>
 
-    {isAdmin && <button className="btn-ghost danger-text" onClick={finishMatch} disabled={busy}><Trophy size={15}/> End match now & save result</button>}
+    {!inningsOver && <button className="btn-ghost danger-text" onClick={() => submitResult(true)} disabled={busy}><Flag size={15}/> End match now (no result)</button>}
   </div>
 }

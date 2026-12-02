@@ -1,7 +1,7 @@
 -- ElabAssist Cricket: automation + rules. Run in Supabase SQL Editor. Safe to rerun (rerun after every update of this file).
 -- 1) Matches go LIVE automatically at their scheduled time (pg_cron, every minute).
--- 2) A match is COMPLETED automatically when the 2nd innings ends (target reached, overs done, or all out),
---    with winner + result note. Deleting a ball that "un-ends" the match reopens it.
+-- 2) When the 2nd innings ends the scorer sees the result and can still undo; the result is saved only when
+--    an admin or the match referee confirms it (finish_match). Deleting a ball that "un-ends" a match reopens it.
 -- 3) Ties: the match is marked "Match tied"; the admin or the match's referee chooses
 --      * shared points  -> tie_resolution = 'shared'     (1 point each)
 --      * super over     -> tie_resolution = 'super_over' (innings 3 and 4: 1 over, 2 wickets each;
@@ -164,18 +164,21 @@ as $$
   from seq s where b.id = s.id and (b.over_no, b.ball_no) is distinct from (s.legal_before / 6, s.legal_before % 6 + 1)
 $$;
 
--- ---------- automatic result ----------
-create or replace function public.refresh_match_result(p_match_id uuid)
-returns void language plpgsql security definer set search_path = ''
+-- ---------- match result ----------
+-- Works out the result from the balls. Does NOT change anything.
+-- main_tied: 2nd innings finished level. done: the deciding innings (main or super over) is finished.
+create or replace function public.match_outcome(p_match_id uuid,
+  out done boolean, out main_tied boolean, out winner uuid, out note text)
+language plpgsql stable security definer set search_path = ''
 as $$
 declare
   m public.matches%rowtype;
   chasing uuid;
   r1 int; r2 int; w2 int; l2 int; n2 int; all_out int;
-  r3 int; w3 int; l3 int; r4 int; w4 int; l4 int; n4 int;
-  done boolean; tied boolean;
-  v_winner uuid; v_note text;
+  r3 int; w3 int; r4 int; w4 int; l4 int; n4 int;
+  main_done boolean;
 begin
+  done := false; main_tied := false; winner := null; note := null;
   select * into m from public.matches where id = p_match_id;
   if not found or m.batting_first is null then return; end if;
   chasing := case when m.batting_first = m.team_a then m.team_b else m.team_a end;
@@ -185,50 +188,82 @@ begin
          count(*) filter (where extra_type not in ('wide','noball')), count(*)
     into r2, w2, l2, n2 from public.balls where match_id = p_match_id and innings = 2;
   select l.all_out into all_out from public.innings_limits(p_match_id, 2::smallint) l;
-  done := n2 > 0 and (r2 > r1 or l2 >= m.overs * 6 or w2 >= all_out);
-  tied := done and r1 = r2;
+  main_done := n2 > 0 and (r2 > r1 or l2 >= m.overs * 6 or w2 >= all_out);
+  main_tied := main_done and r1 = r2;
 
-  -- a correction broke the tie: forget the earlier tie decision
-  if m.tie_resolution is not null and not tied then
-    update public.matches set tie_resolution = null where id = p_match_id;
-    m.tie_resolution := null;
-  end if;
-
-  if m.tie_resolution = 'super_over' then
-    select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null), count(*) filter (where extra_type not in ('wide','noball'))
-      into r3, w3, l3 from public.balls where match_id = p_match_id and innings = 3;
-    select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null), count(*) filter (where extra_type not in ('wide','noball')), count(*)
+  if main_tied and m.tie_resolution = 'super_over' then
+    select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null)
+      into r3, w3 from public.balls where match_id = p_match_id and innings = 3;
+    select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null),
+           count(*) filter (where extra_type not in ('wide','noball')), count(*)
       into r4, w4, l4, n4 from public.balls where match_id = p_match_id and innings = 4;
     done := n4 > 0 and (r4 > r3 or l4 >= 6 or w4 >= 2);
-    if done and m.status <> 'completed' then
-      if r4 > r3 then v_winner := m.batting_first; v_note := (select name from public.teams where id = m.batting_first) || ' won the super over (' || r4 || '/' || w4 || ' vs ' || r3 || '/' || w3 || ')';
-      elsif r3 > r4 then v_winner := chasing; v_note := (select name from public.teams where id = chasing) || ' won the super over (' || r3 || '/' || w3 || ' vs ' || r4 || '/' || w4 || ')';
-      else v_winner := null; v_note := 'Super over tied (' || r3 || ' each)';
+    if done then
+      if r4 > r3 then winner := m.batting_first; note := (select name from public.teams where id = m.batting_first) || ' won the super over (' || r4 || '/' || w4 || ' vs ' || r3 || '/' || w3 || ')';
+      elsif r3 > r4 then winner := chasing; note := (select name from public.teams where id = chasing) || ' won the super over (' || r3 || '/' || w3 || ' vs ' || r4 || '/' || w4 || ')';
+      else note := 'Super over tied (' || r3 || ' each)';
       end if;
-      update public.matches set status = 'completed', winner_team_id = v_winner, result_note = v_note where id = p_match_id;
-    elsif not done and m.status = 'completed' and n4 > 0 then
-      update public.matches set status = 'live', winner_team_id = null, result_note = null where id = p_match_id;
     end if;
     return;
   end if;
 
-  if done and m.status <> 'completed' then
+  done := main_done;
+  if done then
     if r2 > r1 then
-      v_winner := chasing;
-      v_note := (select name from public.teams where id = chasing) || ' won by ' || (all_out - w2) || case when all_out - w2 = 1 then ' wicket' else ' wickets' end;
+      winner := chasing;
+      note := (select name from public.teams where id = chasing) || ' won by ' || (all_out - w2) || case when all_out - w2 = 1 then ' wicket' else ' wickets' end;
     elsif r1 > r2 then
-      v_winner := m.batting_first;
-      v_note := (select name from public.teams where id = m.batting_first) || ' won by ' || (r1 - r2) || case when r1 - r2 = 1 then ' run' else ' runs' end;
+      winner := m.batting_first;
+      note := (select name from public.teams where id = m.batting_first) || ' won by ' || (r1 - r2) || case when r1 - r2 = 1 then ' run' else ' runs' end;
     else
-      v_winner := null; v_note := 'Match tied — share points or play a super over';
+      note := 'Match tied — share points or play a super over';
     end if;
-    update public.matches set status = 'completed', winner_team_id = v_winner, result_note = v_note where id = p_match_id;
-  elsif not done and m.status = 'completed' and n2 > 0 then
-    -- a correction removed the deciding ball: reopen
+  end if;
+end $$;
+
+-- Runs after every ball insert/delete. It never completes a match (a person confirms that with
+-- finish_match), it only undoes a result that a correction has made wrong.
+create or replace function public.refresh_match_result(p_match_id uuid)
+returns void language plpgsql security definer set search_path = ''
+as $$
+declare m public.matches%rowtype; o record;
+begin
+  select * into m from public.matches where id = p_match_id;
+  if not found then return; end if;
+  select * into o from public.match_outcome(p_match_id);
+  -- a correction broke the tie: forget the tie decision
+  if m.tie_resolution is not null and not o.main_tied then
+    update public.matches set tie_resolution = null where id = p_match_id;
+  end if;
+  -- a completed match whose deciding ball was deleted goes back to live
+  if m.status = 'completed' and not o.done and exists (select 1 from public.balls where match_id = p_match_id) then
     update public.matches set status = 'live', winner_team_id = null, result_note = null where id = p_match_id;
   end if;
 end $$;
 
+-- Confirm the result (admin or this match's referee). p_force = end now even if unfinished (no result).
+create or replace function public.finish_match(p_match_id uuid, p_force boolean default false)
+returns text language plpgsql security definer set search_path = ''
+as $$
+declare m public.matches%rowtype; o record;
+begin
+  select * into m from public.matches where id = p_match_id;
+  if not found then raise exception 'Match not found'; end if;
+  if not (public.is_admin() or exists (select 1 from public.match_referees where match_id = p_match_id and referee_id = (select auth.uid()))) then
+    raise exception 'Only an admin or this match''s referee can submit the result';
+  end if;
+  if m.status <> 'live' then raise exception 'Only a live match can be finished'; end if;
+  select * into o from public.match_outcome(p_match_id);
+  if o.done then
+    update public.matches set status = 'completed', winner_team_id = o.winner, result_note = o.note where id = p_match_id;
+    return o.note;
+  elsif p_force then
+    update public.matches set status = 'completed', winner_team_id = null, result_note = 'Match ended early — no result (1 point each)' where id = p_match_id;
+    return 'Match ended early — no result';
+  else
+    raise exception 'The match is not finished yet. Keep scoring, or use "End match now".';
+  end if;
+end $$;
 create or replace function public.balls_after_change()
 returns trigger language plpgsql security definer set search_path = ''
 as $$
@@ -243,29 +278,34 @@ create trigger balls_auto_result after insert or delete on public.balls
 for each row execute function public.balls_after_change();
 
 -- ---------- settle a tie (admin, or a referee assigned to this match) ----------
+-- shared: save the tie, 1 point each. super_over: keep the match live and open innings 3 and 4.
 create or replace function public.resolve_tie(p_match_id uuid, p_choice text)
 returns void language plpgsql security definer set search_path = ''
 as $$
-declare m public.matches%rowtype;
+declare m public.matches%rowtype; o record;
 begin
   select * into m from public.matches where id = p_match_id;
   if not found then raise exception 'Match not found'; end if;
   if not (public.is_admin() or exists (select 1 from public.match_referees where match_id = p_match_id and referee_id = (select auth.uid()))) then
     raise exception 'Only an admin or this match''s referee can settle the tie';
   end if;
+  select * into o from public.match_outcome(p_match_id);
+  if not o.main_tied then raise exception 'The scores are not level'; end if;
   if p_choice = 'shared' then
-    if m.status <> 'completed' or m.winner_team_id is not null then raise exception 'Only a completed, tied match can share points'; end if;
-    update public.matches set tie_resolution = case when m.tie_resolution = 'super_over' then 'super_over' else 'shared' end,
+    if m.tie_resolution = 'super_over' and not (o.done and o.winner is null) then
+      raise exception 'Finish the super over first';
+    end if;
+    update public.matches set status = 'completed', winner_team_id = null,
+      tie_resolution = coalesce(m.tie_resolution, 'shared'),
       result_note = case when m.tie_resolution = 'super_over' then 'Super over tied — points shared (1 each)' else 'Match tied — points shared (1 each)' end
       where id = p_match_id;
   elsif p_choice = 'super_over' then
-    if m.status <> 'completed' or m.winner_team_id is not null or m.tie_resolution is not null then raise exception 'A super over can only start after a tied match'; end if;
-    update public.matches set tie_resolution = 'super_over', status = 'live', result_note = 'Super over in progress' where id = p_match_id;
+    if m.tie_resolution is not null then raise exception 'A super over has already been chosen'; end if;
+    update public.matches set tie_resolution = 'super_over', status = 'live', winner_team_id = null, result_note = 'Super over in progress' where id = p_match_id;
   else
     raise exception 'Choice must be shared or super_over';
   end if;
 end $$;
-
 -- ---------- start / toss for admin or assigned referee ----------
 create or replace function public.start_match(p_match_id uuid, p_toss_winner uuid, p_batting_first uuid)
 returns void language plpgsql security definer set search_path = ''
@@ -371,6 +411,10 @@ revoke all on function public.start_match(uuid, uuid, uuid) from public, anon;
 revoke all on function public.resolve_tie(uuid, text) from public, anon;
 grant execute on function public.start_match(uuid, uuid, uuid) to authenticated;
 grant execute on function public.resolve_tie(uuid, text) to authenticated;
+revoke all on function public.match_outcome(uuid) from public, anon;
+grant execute on function public.match_outcome(uuid) to authenticated;
+revoke all on function public.finish_match(uuid, boolean) from public, anon;
+grant execute on function public.finish_match(uuid, boolean) to authenticated;
 
 commit;
 
