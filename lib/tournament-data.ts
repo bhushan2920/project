@@ -54,21 +54,42 @@ function liveNote(m: any, current: any, inns: any[], teamsById: Map<string, { na
   return `${bat} batting · 1st innings · RR ${rr}`
 }
 
-export async function fetchTournamentData(): Promise<TournamentData> {
+export type Tournament = { id: string; name: string; season: string | null; status: "upcoming" | "active" | "completed"; created_at: string }
+
+/** All tournaments, newest first. Returns [] if the tournaments table does not exist yet (automation.sql not run). */
+export async function fetchTournaments(): Promise<Tournament[]> {
+  if (!supabase) return []
+  const { data, error } = await supabase.from("tournaments").select("id,name,season,status,created_at").order("created_at", { ascending: false })
+  if (error) { if (!/tournaments/.test(error.message)) console.error(error.message); return [] }
+  return data as Tournament[]
+}
+
+/** Everything the dashboard shows, limited to one tournament (or everything when tournamentId is null). */
+export async function fetchTournamentData(tournamentId: string | null = null): Promise<TournamentData> {
   if (!supabase) throw new Error("Supabase is not configured")
-  const [teamsRes, pointsRes, playersRes, matchesRes, inningsRes, battingRes, bowlingRes, allRes, catchRes] = await Promise.all([
-    supabase.from("teams").select("id,name,short_name").order("name"),
-    supabase.from("points_table").select("*"),
-    supabase.from("players").select("id,team_id,name,is_captain,is_vice_captain").order("name"),
-    supabase.from("matches").select("*").order("scheduled_at"),
-    supabase.from("innings_totals").select("*"),
-    supabase.from("batting_stats").select("*").gt("runs", 0).order("runs", { ascending: false }).limit(3),
-    supabase.from("bowling_stats").select("*").gt("legal_balls", 0).order("wickets", { ascending: false }).order("economy").limit(3),
-    supabase.from("all_rounder_stats").select("*").gt("impact_score", 0).order("impact_score", { ascending: false }).limit(1),
-    supabase.from("all_rounder_stats").select("player_name,team_name,catches,impact_score").gt("catches", 0).order("catches", { ascending: false }).order("impact_score", { ascending: false }).limit(5),
-  ])
-  const firstError = [teamsRes, pointsRes, playersRes, matchesRes, inningsRes, battingRes, bowlingRes, allRes, catchRes].find(r => r.error)?.error
+  const load = (scoped: boolean) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const s = (q: any) => (scoped && tournamentId ? q.eq("tournament_id", tournamentId) : q)
+    return Promise.all<{ data: any[] | null; error: { message: string } | null }>([
+      s(supabase!.from("teams").select("id,name,short_name").order("name")),
+      s(supabase!.from("points_table").select("*")),
+      supabase!.from("players").select("id,team_id,name,is_captain,is_vice_captain").order("name"),
+      s(supabase!.from("matches").select("*").order("scheduled_at")),
+      s(supabase!.from("innings_totals").select("*")),
+      s(supabase!.from("batting_stats").select("*").gt("runs", 0).order("runs", { ascending: false }).limit(3)),
+      s(supabase!.from("bowling_stats").select("*").gt("legal_balls", 0).order("wickets", { ascending: false }).order("economy").limit(3)),
+      s(supabase!.from("all_rounder_stats").select("*").gt("impact_score", 0).order("impact_score", { ascending: false }).limit(1)),
+      s(supabase!.from("all_rounder_stats").select("player_name,team_name,catches,impact_score").gt("catches", 0).order("catches", { ascending: false }).order("impact_score", { ascending: false }).limit(5)),
+    ])
+  }
+  let results = await load(true)
+  // tournament_id columns missing (automation.sql not run yet): show everything instead of failing
+  if (results.some(r => r.error && /tournament_id/.test(r.error.message))) results = await load(false)
+  const [teamsRes, pointsRes, playersAll, matchesRes, inningsRes, battingRes, bowlingRes, allRes, catchRes] = results
+  const firstError = results.find(r => r.error)?.error
   if (firstError) throw new Error(firstError.message)
+  const teamIds = new Set((teamsRes.data ?? []).map((t: any) => t.id))
+  const playersRes = { data: (playersAll.data ?? []).filter((p: any) => teamIds.has(p.team_id)) }
 
   const teamsById = new Map<string, { name: string; short: string }>()
   for (const t of teamsRes.data!) teamsById.set(t.id, { name: t.name, short: t.short_name })

@@ -8,7 +8,7 @@ import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, ChevronDow
 import { isSupabaseConfigured } from "@/lib/supabase"
 import { signOut, useAuth } from "@/lib/auth"
 import SignInDialog from "@/components/sign-in-dialog"
-import { fetchTournamentData, subscribeToTournament, teamColor, type FixtureRow, type TeamRow, type TournamentData } from "@/lib/tournament-data"
+import { fetchTournamentData, fetchTournaments, subscribeToTournament, teamColor, type FixtureRow, type TeamRow, type Tournament, type TournamentData } from "@/lib/tournament-data"
 
 type Tab = "Home" | "Fixtures" | "Points table" | "Stats" | "Teams" | "Score" | "Admin"
 type FixtureFilter = "All" | "UPCOMING" | "LIVE" | "RESULT"
@@ -67,10 +67,27 @@ export default function TournamentDashboard() {
   const isStaff = !!profile // admin or referee
   useEffect(() => { if ((!isAdmin && tab === "Admin") || (!isStaff && tab === "Score")) setTab("Home") }, [isAdmin, isStaff, tab])
 
+  // ----- tournaments: the selected one is remembered on this device -----
+  const [tournaments, setTournaments] = useState<Tournament[]>([])
+  const [tournamentId, setTournamentId] = useState<string | null>(null)
+  const current = tournaments.find(t => t.id === tournamentId) ?? null
+  const chooseTournament = (id: string) => { setTournamentId(id); try { localStorage.setItem("tournamentId", id) } catch {} }
+  const loadTournaments = useCallback(async () => {
+    const list = await fetchTournaments()
+    setTournaments(list)
+    setTournamentId(prev => {
+      const saved = prev ?? (typeof window !== "undefined" ? localStorage.getItem("tournamentId") : null)
+      if (saved && list.some(t => t.id === saved)) return saved
+      return (list.find(t => t.status === "active") ?? list[0])?.id ?? null
+    })
+  }, [])
+  useEffect(() => { loadTournaments() }, [loadTournaments])
+  useEffect(() => { document.title = current ? `${current.name} · Cricket` : "Cricket Tournament" }, [current])
+
   const load = useCallback(async () => {
     if (!isSupabaseConfigured) return
     try {
-      setData(await fetchTournamentData())
+      setData(await fetchTournamentData(tournamentId))
       setSource("live")
       setLoadError(null)
     } catch (e) {
@@ -78,7 +95,7 @@ export default function TournamentDashboard() {
       setLoadError(e instanceof Error ? e.message : String(e))
       setSource(s => (s === "live" ? s : "demo"))
     }
-  }, [])
+  }, [tournamentId])
   useEffect(() => { load(); return subscribeToTournament(load) }, [load])
 
   const { teams, fixtures, batters, bowlers, fielders, squads, awards, totalPlayers } = data
@@ -102,8 +119,12 @@ export default function TournamentDashboard() {
 
   return <div className="app-shell">
     <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
-      <div className="brand"><div className="brand-lockup"><img src="https://hebbkx1anhila5yf.public.blob.vercel-storage.com/image-EfOzwOrClBmNJ08Gtp8GHdarIOcNIy.png" alt="eLabAssist"/><small>CRICKET CLUB</small></div><button className="mobile-close" onClick={() => setMobileMenu(false)} aria-label="Close navigation"><X size={18}/></button></div>
-      <div className="season-label">TOURNAMENT</div><button className="season-select"><span className="season-icon"><Trophy size={16}/></span><span><b>Office League</b><small>Season 2025–26</small></span><ChevronDown size={15}/></button>
+      <div className="brand"><div className="brand-lockup"><span className="brand-icon"><Trophy size={18}/></span><span className="brand-text"><b>{current?.name ?? "Cricket Tournament"}</b><small>{current?.season ? `SEASON ${current.season}` : "CRICKET"}</small></span></div><button className="mobile-close" onClick={() => setMobileMenu(false)} aria-label="Close navigation"><X size={18}/></button></div>
+      <div className="season-label">TOURNAMENT</div>{tournaments.length > 0
+        ? <label className="season-select"><span className="season-icon"><Trophy size={16}/></span><span className="season-pick"><b>{current?.name ?? "Choose tournament"}</b><small>{tournaments.length > 1 ? "Tap to switch" : current?.season ? `Season ${current.season}` : "Tournament"}</small></span><ChevronDown size={15}/>
+            <select aria-label="Choose tournament" value={tournamentId ?? ""} onChange={e => { chooseTournament(e.target.value); setMobileMenu(false) }}>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}{t.season ? ` (${t.season})` : ""}{t.status === "completed" ? " · completed" : t.status === "upcoming" ? " · upcoming" : ""}</option>)}</select>
+          </label>
+        : <div className="season-select"><span className="season-icon"><Trophy size={16}/></span><span><b>Cricket Tournament</b><small>{isAdmin ? "Create one in Manage tournament" : "No tournament yet"}</small></span></div>}
       <div className="nav-caption">MENU</div><nav className="main-nav" aria-label="Main navigation">{nav.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${tab === label ? "active" : ""}`} onClick={() => { setTab(label); setMobileMenu(false) }}><Icon size={17}/>{label}{label === "Fixtures" && <span className="nav-count">{fixtures.length}</span>}</button>)}</nav>
       <div className="sidebar-bottom">{isStaff && <><div className="season-label">{isAdmin ? "ADMIN" : "REFEREE"}</div><button className={`nav-item ${tab === "Score" ? "active" : ""}`} onClick={() => { setTab("Score"); setMobileMenu(false) }}><ClipboardPen size={17}/>Score matches</button>{isAdmin && <button className={`nav-item ${tab === "Admin" ? "active" : ""}`} onClick={() => { setTab("Admin"); setMobileMenu(false) }}><Settings size={17}/>Manage tournament</button>}</>}<div className="help-card"><div className="help-icon"><CircleHelp size={17}/></div><b>Need a hand?</b><span>Get help with the tournament</span><button onClick={() => alert("Ask your tournament admin for help.")}>Contact admin <ArrowRight size={13}/></button></div><div className="profile-row"><span className="avatar">{initials || "EA"}</span><span className="profile-copy"><b>{displayName}</b><small>{roleLabel}</small></span>{session ? <button aria-label="Sign out" title="Sign out" onClick={() => signOut()}><LogOut size={15}/></button> : <button aria-label="Sign in" title="Sign in" onClick={() => setShowSignIn(true)}><ChevronDown size={15}/></button>}</div></div>
     </aside>
@@ -115,7 +136,7 @@ export default function TournamentDashboard() {
       <div className="content-wrap">
         {source === "demo" && <div className="demo-warning"><CircleHelp size={16}/><span>{isSupabaseConfigured ? `Could not load from Supabase (${loadError ?? "unknown error"}). Showing demo data.` : "Supabase is not configured. Showing demo data — add keys to .env.local."}</span></div>}
         {tab === "Home" && <>
-          <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> THE OFFICE LEAGUE · 2025/26</div><h1>Good afternoon, <span>team.</span></h1><p>All the action from the ElabAssist cricket tournament.</p></div><button className="outline-button" onClick={() => setTab("Fixtures")}><CalendarDays size={15}/> View fixtures</button></div>
+          <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> {(current?.name ?? "CRICKET TOURNAMENT").toUpperCase()}{current?.season ? ` · ${current.season}` : ""}</div><h1>Good afternoon, <span>team.</span></h1><p>All the action from the ElabAssist cricket tournament.</p></div><button className="outline-button" onClick={() => setTab("Fixtures")}><CalendarDays size={15}/> View fixtures</button></div>
           <div className="stat-strip"><div className="mini-stat"><span className="mini-icon live-icon"><Activity size={17}/></span><span><b>{pad(counts.LIVE)}</b><small>Live match</small></span>{counts.LIVE > 0 && <span className="mini-delta live-text"><i/> LIVE</span>}</div><div className="mini-stat"><span className="mini-icon"><Users size={17}/></span><span><b>{pad(teams.length)}</b><small>Teams</small></span><span className="mini-delta">{totalPlayers} players</span></div><div className="mini-stat"><span className="mini-icon"><Flag size={17}/></span><span><b>{pad(completed.length)}<span className="stat-muted"> / {fixtures.length}</span></b><small>Matches played</small></span><span className="mini-delta"><ArrowUpRight size={14}/> {playedPct}%</span></div><div className="mini-stat"><span className="mini-icon"><Trophy size={17}/></span><span><b>{leader && leader.played > 0 ? leader.short : "—"}</b><small>Table leaders</small></span><span className="mini-delta">{leader?.pts ?? 0} pts</span></div></div>
           <div className="section-row"><div><div className="section-kicker"><Activity size={14}/> IN PLAY</div><h2>Live from the ground</h2></div><button className="text-link" onClick={() => setTab("Fixtures")}>All fixtures <ArrowRight size={14}/></button></div>
           {live ? <div className="live-card"><div className="live-card-top"><div className="live-heading"><Status status="LIVE"/><span>{live.stage.toUpperCase()}</span></div><span className="live-ground"><span/> {live.over}</span></div><div className="live-card-main"><div className="live-team">{markFor(live.a, "lg")}<div><b>{live.a}</b><small>{live.aBatting ? "Batting" : "Fielding"}</small></div></div><div className="live-score"><strong>{live.score.split("/")[0]}{live.score.includes("/") && <span>/{live.score.split("/")[1]}</span>}</strong><small>{live.aOvers} overs</small></div><div className="live-versus">VS</div><div className="live-score chase-score"><strong>{live.chase.split("/")[0]}{live.chase.includes("/") && <span>/{live.chase.split("/")[1]}</span>}</strong><small>{live.bOvers} overs</small></div><div className="live-team right-team"><div><b>{live.b}</b><small>{live.aBatting ? "Fielding" : "Batting"}</small></div>{markFor(live.b, "lg")}</div></div><div className="live-card-bottom"><div className="batting-now"><span className="ball-icon">●</span><span>{live.note}</span></div><div className="live-card-actions"><button onClick={() => viewMatch(live.id)}>Follow live <ArrowRight size={14}/></button></div></div></div>
@@ -134,9 +155,9 @@ export default function TournamentDashboard() {
         {tab === "Teams" && <><PageTitle kicker="MEET THE SQUADS" title={`${teams.length} teams. One trophy.`} subtitle="Get to know the squads competing in this season’s league."/><div className="team-grid">{teams.map((t, i) => <article className="team-card" key={t.short}><div className="team-card-top"><TeamMark short={t.short} color={t.color} size="lg"/><span className="team-position">{i === 0 && t.played > 0 ? <><Crown size={13}/> LEAGUE LEADERS</> : `TEAM ${pad(i + 1)}`}</span></div><h3>{t.name}</h3><span className="team-captain">Captain: {t.captain}</span><div className="team-card-stats"><span><b>{t.players}</b><small>Players</small></span><span><b>{t.played}</b><small>Played</small></span><span><b>{t.pts}</b><small>Points</small></span></div>{(squads[t.name]?.length ?? 0) > 0 && <><button onClick={() => setOpenSquad(openSquad === t.name ? null : t.name)}>{openSquad === t.name ? "Hide squad" : "View squad"} <ChevronDown size={14} style={{ transform: openSquad === t.name ? "rotate(180deg)" : undefined }}/></button>{openSquad === t.name && <ul className="squad-list">{squads[t.name].map(p => <li key={p.name}>{p.name}{p.captain && <em className="tag">C</em>}{p.vice && <em className="tag vc">VC</em>}</li>)}</ul>}</>}</article>)}</div></>}
         {tab === "Score" && profile && <><PageTitle kicker={isAdmin ? "ADMIN · SCORING" : "REFEREE DESK"} title="Score matches" subtitle={isAdmin ? "Start matches, record every ball, fix mistakes and save results." : "Record every ball of the live matches you referee."}/><ScorePanel profile={profile} onChanged={load}/></>}
         {tab === "Admin" && (isAdmin
-          ? <><PageTitle kicker="ADMIN" title="Manage tournament" subtitle="Add teams and players, schedule matches, and give people logins."/><AdminPanel onChanged={load}/></>
+          ? <><PageTitle kicker="ADMIN" title="Manage tournament" subtitle="Add teams and players, schedule matches, and give people logins."/><AdminPanel onChanged={load} tournamentId={tournamentId} tournaments={tournaments} onTournamentsChanged={loadTournaments} onSelectTournament={chooseTournament}/></>
           : <div className="info-callout"><ShieldCheck size={17}/><span><b>Admins only.</b> Sign in with an admin account to manage the tournament.</span></div>)}
-        <footer className="page-footer"><span>© 2025 ElabAssist Cricket Tournament</span><span>Made for the love of the game <span className="footer-dot">●</span></span><span>{sourceLabel}</span></footer>
+        <footer className="page-footer"><span>© {new Date().getFullYear()} {current?.name ?? "Cricket Tournament"}</span><span>Made for the love of the game <span className="footer-dot">●</span></span><span>{sourceLabel}</span></footer>
       </div>
     </main>
     <nav className="bottom-nav" aria-label="Quick navigation" style={{ gridTemplateColumns: `repeat(${bottomNav.length}, 1fr)` }}>{bottomNav.map(({ label, icon: Icon }) => <button key={label} className={tab === label ? "active" : ""} onClick={() => { setTab(label); window.scrollTo({ top: 0 }) }} aria-current={tab === label ? "page" : undefined}><Icon size={20}/><span>{label === "Points table" ? "Table" : label}</span></button>)}</nav>

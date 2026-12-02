@@ -12,6 +12,8 @@
 -- 6) Correct stats: bowler runs exclude byes/leg-byes, boundaries off no-balls count, NRR uses real all-out.
 -- 7) Optional free-text umpire on each match.
 -- 8) Retired out is recorded between deliveries (extra_type 'retired'): it never counts as a ball.
+-- 9) Tournaments: every team and match belongs to a tournament. Existing data goes into the first one,
+--    'BPHT Tournament'. Team names are unique per tournament. Stats views carry tournament_id.
 
 begin;
 
@@ -26,6 +28,56 @@ alter table public.balls add constraint balls_innings_check check (innings betwe
 -- 'retired' = a batter retiring between deliveries: not a ball, no runs (stored with wicket_type retired_out)
 alter table public.balls drop constraint if exists balls_extra_type_check;
 alter table public.balls add constraint balls_extra_type_check check (extra_type in ('none','wide','noball','bye','legbye','retired'));
+
+-- ---------- tournaments ----------
+create table if not exists public.tournaments (
+  id uuid primary key default gen_random_uuid(),
+  name text not null unique,
+  season text,
+  status text not null default 'active' check (status in ('upcoming','active','completed')),
+  created_at timestamptz not null default now()
+);
+alter table public.tournaments enable row level security;
+grant select on public.tournaments to anon, authenticated;
+grant insert, update, delete on public.tournaments to authenticated;
+drop policy if exists tournaments_read_all on public.tournaments;
+create policy tournaments_read_all on public.tournaments for select using (true);
+drop policy if exists tournaments_admin_write on public.tournaments;
+create policy tournaments_admin_write on public.tournaments for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- first tournament holds everything that already exists (only created when there are none yet)
+insert into public.tournaments (name, season)
+select 'BPHT Tournament', '2025-26' where not exists (select 1 from public.tournaments);
+
+alter table public.teams add column if not exists tournament_id uuid references public.tournaments(id) on delete restrict;
+alter table public.matches add column if not exists tournament_id uuid references public.tournaments(id) on delete restrict;
+update public.teams set tournament_id = (select id from public.tournaments order by created_at limit 1) where tournament_id is null;
+update public.matches m set tournament_id = coalesce((select t.tournament_id from public.teams t where t.id = m.team_a),
+                                                    (select id from public.tournaments order by created_at limit 1))
+  where tournament_id is null;
+alter table public.teams alter column tournament_id set not null;
+alter table public.matches alter column tournament_id set not null;
+-- team names / short names are unique inside a tournament (the same team can exist in two tournaments)
+alter table public.teams drop constraint if exists teams_name_key;
+alter table public.teams drop constraint if exists teams_short_name_key;
+create unique index if not exists teams_tournament_name_uq on public.teams(tournament_id, name);
+create unique index if not exists teams_tournament_short_uq on public.teams(tournament_id, short_name);
+create index if not exists matches_tournament_idx on public.matches(tournament_id, scheduled_at);
+
+-- both teams of a match must be from the match's tournament
+create or replace function public.matches_check_tournament()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+begin
+  if (select tournament_id from public.teams where id = new.team_a) is distinct from new.tournament_id
+     or (select tournament_id from public.teams where id = new.team_b) is distinct from new.tournament_id then
+    raise exception 'Both teams must belong to this match''s tournament.';
+  end if;
+  return new;
+end $$;
+drop trigger if exists matches_check_tournament on public.matches;
+create trigger matches_check_tournament before insert or update of team_a, team_b, tournament_id on public.matches
+for each row execute function public.matches_check_tournament();
 
 -- ---------- helpers ----------
 -- Team batting in an innings: 1 = batting_first, 2 = other side, 3 (super over) = side that batted 2nd, 4 = batting_first.
@@ -357,9 +409,10 @@ select m.id match_id, b.innings,
        case when b.innings in (1,4) then m.batting_first else case when m.batting_first=m.team_a then m.team_b else m.team_a end end batting_team,
        coalesce(sum(b.runs_off_bat+b.extra_runs),0)::bigint runs,
        count(*) filter(where b.extra_type not in ('wide','noball','retired'))::integer legal_balls,
-       count(*) filter(where b.wicket_type is not null)::integer wickets
+       count(*) filter(where b.wicket_type is not null)::integer wickets,
+       m.tournament_id
 from public.matches m left join public.balls b on b.match_id=m.id
-group by m.id,b.innings,m.batting_first,m.team_a,m.team_b;
+group by m.id,b.innings,m.batting_first,m.team_a,m.team_b,m.tournament_id;
 
 create or replace view public.points_table with (security_invoker=true) as
 with squad as (select team_id, greatest(count(*) - 1, 1) all_out from public.players group by team_id),
@@ -387,8 +440,9 @@ team_matches as (
  (count(tm.match_id)-coalesce(sum(tm.won),0)-coalesce(sum(tm.tied),0))::integer lost,
  coalesce(sum(tm.tied),0)::integer tied,(coalesce(sum(tm.won),0)*2+coalesce(sum(tm.tied),0))::integer points,
  case when coalesce(sum(tm.faced),0)=0 or coalesce(sum(tm.bowled),0)=0 then 0::numeric else
- round((sum(tm.scored)/sum(tm.faced)::numeric*6)-(sum(tm.conceded)/sum(tm.bowled)::numeric*6),3) end net_run_rate
- from public.teams t left join team_matches tm on tm.team_id=t.id group by t.id,t.name,t.short_name
+ round((sum(tm.scored)/sum(tm.faced)::numeric*6)-(sum(tm.conceded)/sum(tm.bowled)::numeric*6),3) end net_run_rate,
+ t.tournament_id
+ from public.teams t left join team_matches tm on tm.team_id=t.id group by t.id,t.name,t.short_name,t.tournament_id
 )
 select * from aggregates;
 
@@ -399,9 +453,10 @@ select p.id player_id,p.name player_name,t.id team_id,t.name team_name,
  case when count(b.id) filter(where b.extra_type not in ('wide','retired'))=0 then 0 else round(sum(b.runs_off_bat)*100.0/count(b.id) filter(where b.extra_type not in ('wide','retired')),2) end strike_rate,
  count(b.id) filter(where b.runs_off_bat=4 and b.extra_type in ('none','noball'))::integer fours,
  count(b.id) filter(where b.runs_off_bat=6 and b.extra_type in ('none','noball'))::integer sixes,
- coalesce((select max(s.score) from (select sum(b2.runs_off_bat) score from public.balls b2 where b2.striker_id=p.id and b2.innings <= 2 group by b2.match_id,b2.innings) s),0)::integer highest_score
+ coalesce((select max(s.score) from (select sum(b2.runs_off_bat) score from public.balls b2 where b2.striker_id=p.id and b2.innings <= 2 group by b2.match_id,b2.innings) s),0)::integer highest_score,
+ t.tournament_id
 from public.players p join public.teams t on t.id=p.team_id left join public.balls b on b.striker_id=p.id and b.innings <= 2
-group by p.id,p.name,t.id,t.name;
+group by p.id,p.name,t.id,t.name,t.tournament_id;
 
 create or replace view public.bowling_stats with (security_invoker=true) as
 select p.id player_id,p.name player_name,t.id team_id,t.name team_name,
@@ -410,13 +465,15 @@ select p.id player_id,p.name player_name,t.id team_id,t.name team_name,
  -- byes and leg-byes are not charged to the bowler
  coalesce(sum(b.runs_off_bat + case when b.extra_type in ('bye','legbye') then 0 else b.extra_runs end),0)::integer runs_conceded,
  case when count(b.id) filter(where b.extra_type not in('wide','noball','retired'))=0 then 0 else
-   round(sum(b.runs_off_bat + case when b.extra_type in ('bye','legbye') then 0 else b.extra_runs end)*6.0/count(b.id) filter(where b.extra_type not in('wide','noball','retired')),2) end economy
+   round(sum(b.runs_off_bat + case when b.extra_type in ('bye','legbye') then 0 else b.extra_runs end)*6.0/count(b.id) filter(where b.extra_type not in('wide','noball','retired')),2) end economy,
+ t.tournament_id
 from public.players p join public.teams t on t.id=p.team_id left join public.balls b on b.bowler_id=p.id and b.innings <= 2
-group by p.id,p.name,t.id,t.name;
+group by p.id,p.name,t.id,t.name,t.tournament_id;
 
 create or replace view public.all_rounder_stats with (security_invoker=true) as
 select bs.player_id,bs.player_name,bs.team_id,bs.team_name,bs.runs,coalesce(ws.wickets,0) wickets,
- coalesce(c.catches,0) catches,(bs.runs+25*coalesce(ws.wickets,0)+10*coalesce(c.catches,0))::integer impact_score
+ coalesce(c.catches,0) catches,(bs.runs+25*coalesce(ws.wickets,0)+10*coalesce(c.catches,0))::integer impact_score,
+ bs.tournament_id
 from public.batting_stats bs left join public.bowling_stats ws using(player_id)
 left join lateral(select count(*)::integer catches from public.balls b where b.fielder_id=bs.player_id and b.wicket_type='caught' and b.innings <= 2) c on true;
 
@@ -424,6 +481,7 @@ grant select on public.innings_totals,public.points_table,public.batting_stats,p
 
 -- ---------- permissions ----------
 revoke all on function public.innings_limits(uuid, smallint) from public, anon, authenticated;
+revoke all on function public.matches_check_tournament() from public, anon, authenticated;
 revoke all on function public.renumber_innings(uuid, smallint) from public, anon, authenticated;
 revoke all on function public.balls_validate() from public, anon, authenticated;
 revoke all on function public.batting_team(uuid, smallint) from public, anon, authenticated;

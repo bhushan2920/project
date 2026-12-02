@@ -1,9 +1,9 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
-import { CalendarPlus, Check, ChevronDown, KeyRound, Pencil, Plus, Trash2, UserPlus, Users, X } from "lucide-react"
+import { CalendarPlus, Check, ChevronDown, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
 import { supabase } from "@/lib/supabase"
-import { teamColor } from "@/lib/tournament-data"
+import { teamColor, type Tournament } from "@/lib/tournament-data"
 
 type Team = { id: string; name: string; short_name: string }
 type Player = { id: string; team_id: string; name: string; is_captain: boolean; is_vice_captain: boolean }
@@ -15,7 +15,7 @@ type Match = {
 }
 type Profile = { id: string; name: string; role: "admin" | "referee" }
 type UserRow = { id: string; email: string | null; name: string | null; role: string | null }
-type Section = "Teams" | "Matches" | "Users"
+type Section = "Tournaments" | "Teams" | "Matches" | "Users"
 
 const STAGES = [["league", "League"], ["semi", "Semi-final"], ["final", "Final"]] as const
 const STATUSES = [["upcoming", "Upcoming"], ["live", "Live"], ["completed", "Completed"]] as const
@@ -33,8 +33,12 @@ async function accessToken() {
   return data.session?.access_token ?? ""
 }
 
-export default function AdminPanel({ onChanged }: { onChanged: () => void }) {
-  const [section, setSection] = useState<Section>("Teams")
+export default function AdminPanel({ onChanged, tournamentId, tournaments, onTournamentsChanged, onSelectTournament }: {
+  onChanged: () => void; tournamentId: string | null; tournaments: Tournament[]
+  onTournamentsChanged: () => Promise<void> | void; onSelectTournament: (id: string) => void
+}) {
+  const [section, setSection] = useState<Section>(tournaments.length ? "Teams" : "Tournaments")
+  const current = tournaments.find(t => t.id === tournamentId) ?? null
   const [teams, setTeams] = useState<Team[]>([])
   const [players, setPlayers] = useState<Player[]>([])
   const [matches, setMatches] = useState<Match[]>([])
@@ -45,18 +49,23 @@ export default function AdminPanel({ onChanged }: { onChanged: () => void }) {
 
   const load = useCallback(async () => {
     if (!supabase) return
-    const [t, p, m, pr, mr] = await Promise.all([
-      supabase.from("teams").select("id,name,short_name").order("name"),
+    const scoped = (q: any) => (tournamentId ? q.eq("tournament_id", tournamentId) : q) // eslint-disable-line @typescript-eslint/no-explicit-any
+    let [t, p, m, pr, mr] = await Promise.all([
+      scoped(supabase.from("teams").select("id,name,short_name").order("name")),
       supabase.from("players").select("id,team_id,name,is_captain,is_vice_captain").order("name"),
-      supabase.from("matches").select("*").order("scheduled_at"),
+      scoped(supabase.from("matches").select("*").order("scheduled_at")),
       supabase.from("profiles").select("id,name,role").order("name"),
       supabase.from("match_referees").select("match_id,referee_id"),
     ])
+    if ([t, m].some(r => r.error && /tournament_id/.test(r.error.message))) {
+      // automation.sql not run yet: no tournament column, show everything
+      ;[t, m] = await Promise.all([supabase.from("teams").select("id,name,short_name").order("name"), supabase.from("matches").select("*").order("scheduled_at")])
+    }
     const err = [t, p, m, pr, mr].find(r => r.error)?.error
     if (err) setMessage({ kind: "error", text: err.message })
     setTeams((t.data ?? []) as Team[]); setPlayers((p.data ?? []) as Player[]); setMatches((m.data ?? []) as Match[])
     setProfiles((pr.data ?? []) as Profile[]); setAssignments(mr.data ?? [])
-  }, [])
+  }, [tournamentId])
   useEffect(() => { load() }, [load])
 
   /** Runs a write, shows the result, then reloads admin and public data. */
@@ -78,20 +87,109 @@ export default function AdminPanel({ onChanged }: { onChanged: () => void }) {
   const referees = profiles.filter(p => p.role === "referee")
 
   return <div className="admin">
-    <div className="admin-tabs" role="tablist">
-      {(["Teams", "Matches", "Users"] as Section[]).map(s => <button key={s} role="tab" aria-selected={section === s} className={section === s ? "active" : ""} onClick={() => { setSection(s); setMessage(null) }}>{s}</button>)}
+    {(section === "Teams" || section === "Matches") && <div className="admin-scope"><Trophy size={15}/><span>{current ? <>Managing <b>{current.name}</b>{current.season ? ` · ${current.season}` : ""}. Switch tournament in the sidebar.</> : tournaments.length ? "Choose a tournament in the sidebar." : "Create a tournament first (Tournaments tab)."}</span></div>}
+    <div className="admin-tabs four" role="tablist">
+      {(["Tournaments", "Teams", "Matches", "Users"] as Section[]).map(s => <button key={s} role="tab" aria-selected={section === s} className={section === s ? "active" : ""} onClick={() => { setSection(s); setMessage(null) }}>{s}</button>)}
     </div>
     {message && <div className={`admin-msg ${message.kind}`}><span>{message.text}</span><button onClick={() => setMessage(null)} aria-label="Dismiss"><X size={14}/></button></div>}
-    {section === "Teams" && <TeamsSection teams={teams} players={players} busy={busy} run={run}/>}
-    {section === "Matches" && <MatchesSection teams={teams} matches={matches} referees={referees} assignments={assignments} teamName={teamName} busy={busy} run={run}/>}
+    {section === "Tournaments" && <TournamentsSection tournaments={tournaments} currentId={tournamentId} busy={busy} run={run} setBusy={setBusy} setMessage={setMessage} onTournamentsChanged={onTournamentsChanged} onSelect={onSelectTournament}/>}
+    {section === "Teams" && <TeamsSection teams={teams} players={players} busy={busy || (tournaments.length > 0 && !tournamentId)} run={run} tournamentId={tournamentId}/>}
+    {section === "Matches" && <MatchesSection tournamentId={tournamentId} teams={teams} matches={matches} referees={referees} assignments={assignments} teamName={teamName} busy={busy} run={run}/>}
     {section === "Users" && <UsersSection profiles={profiles} busy={busy} run={run}/>}
   </div>
 }
 
 type RunFn = (label: string, action: () => PromiseLike<{ error: { message: string } | null } | void>) => Promise<boolean>
 
+/* ---------------- Tournaments ---------------- */
+const T_STATUSES = [["upcoming", "Upcoming"], ["active", "Active"], ["completed", "Completed"]] as const
+
+function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMessage, onTournamentsChanged, onSelect }: {
+  tournaments: Tournament[]; currentId: string | null; busy: boolean; run: RunFn
+  setBusy: (b: boolean) => void; setMessage: (m: { kind: "ok" | "error"; text: string } | null) => void
+  onTournamentsChanged: () => Promise<void> | void; onSelect: (id: string) => void
+}) {
+  const [form, setForm] = useState({ name: "", season: "", status: "active", copyFrom: "" })
+  const [edit, setEdit] = useState<{ id: string; name: string; season: string } | null>(null)
+
+  /** Creates the tournament and, if chosen, copies every team and player from another tournament. */
+  const create = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true); setMessage(null)
+    try {
+      const { data: t, error } = await supabase!.from("tournaments")
+        .insert({ name: form.name.trim(), season: form.season.trim() || null, status: form.status }).select("id").single()
+      if (error) throw new Error(/relation .*tournaments/.test(error.message) ? "Run supabase/automation.sql in Supabase first — it adds tournaments." : error.message)
+      let copied = ""
+      if (form.copyFrom) {
+        const { data: srcTeams, error: e1 } = await supabase!.from("teams").select("id,name,short_name").eq("tournament_id", form.copyFrom)
+        if (e1) throw new Error(e1.message)
+        if (srcTeams?.length) {
+          const { data: newTeams, error: e2 } = await supabase!.from("teams")
+            .insert(srcTeams.map(s => ({ name: s.name, short_name: s.short_name, tournament_id: t.id }))).select("id,name")
+          if (e2) throw new Error(e2.message)
+          const { data: srcPlayers, error: e3 } = await supabase!.from("players").select("team_id,name,is_captain,is_vice_captain").in("team_id", srcTeams.map(s => s.id))
+          if (e3) throw new Error(e3.message)
+          const newIdByName = new Map((newTeams ?? []).map(n => [n.name, n.id]))
+          const oldNameById = new Map(srcTeams.map(s => [s.id, s.name]))
+          const rows = (srcPlayers ?? []).map(p => ({ team_id: newIdByName.get(oldNameById.get(p.team_id)!)!, name: p.name, is_captain: p.is_captain, is_vice_captain: p.is_vice_captain }))
+          if (rows.length) { const { error: e4 } = await supabase!.from("players").insert(rows); if (e4) throw new Error(e4.message) }
+          copied = ` with ${srcTeams.length} teams and ${rows.length} players`
+        }
+      }
+      setMessage({ kind: "ok", text: `Tournament “${form.name.trim()}” created${copied}. It is now selected — add teams and schedule matches.` })
+      setForm({ name: "", season: "", status: "active", copyFrom: "" })
+      await onTournamentsChanged(); onSelect(t.id)
+    } catch (err) {
+      setMessage({ kind: "error", text: err instanceof Error ? err.message : String(err) })
+    } finally { setBusy(false) }
+  }
+
+  const refresh = async () => { await onTournamentsChanged() }
+
+  return <>
+    <form className="admin-card admin-form" onSubmit={create}>
+      <h3><Plus size={16}/> Create tournament</h3>
+      <div className="form-grid">
+        <label className="span-2">Tournament name<input required maxLength={80} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="e.g. BPHT Premier League 2026"/></label>
+        <label>Season <span className="optional">(optional)</span><input maxLength={20} value={form.season} onChange={e => setForm({ ...form, season: e.target.value })} placeholder="2026"/></label>
+        <label>Status<select value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+        <label className="span-2">Copy teams & players from <span className="optional">(optional)</span><select value={form.copyFrom} onChange={e => setForm({ ...form, copyFrom: e.target.value })}><option value="">Start empty</option>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+      </div>
+      <button className="btn-primary" disabled={busy}>Create tournament</button>
+    </form>
+
+    <div className="admin-list">
+      {tournaments.length === 0 && <p className="muted">No tournaments yet. Create the first one above.</p>}
+      {tournaments.map(t => <section className={`admin-card tournament-item ${t.id === currentId ? "is-current" : ""}`} key={t.id}>
+        {edit?.id === t.id
+          ? <form className="inline-edit grow" onSubmit={async e => { e.preventDefault(); if (await run("Tournament updated", () => supabase!.from("tournaments").update({ name: edit.name.trim(), season: edit.season.trim() || null }).eq("id", t.id))) { setEdit(null); await refresh() } }}>
+              <input required value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} aria-label="Tournament name"/>
+              <input className="short-input" value={edit.season} onChange={e => setEdit({ ...edit, season: e.target.value })} aria-label="Season" placeholder="Season"/>
+              <button className="icon-btn ok" disabled={busy} aria-label="Save"><Check size={16}/></button>
+              <button type="button" className="icon-btn" onClick={() => setEdit(null)} aria-label="Cancel"><X size={16}/></button>
+            </form>
+          : <>
+              <span className="grow"><b>{t.name}{t.id === currentId && <em className="tag">Selected</em>}</b><small className="muted">{t.season ? `Season ${t.season} · ` : ""}created {new Date(t.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</small></span>
+              <select aria-label="Status" value={t.status} disabled={busy} onChange={async e => { if (await run(`${t.name} is now ${e.target.value}`, () => supabase!.from("tournaments").update({ status: e.target.value }).eq("id", t.id))) await refresh() }}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              {t.id !== currentId && <button className="btn-ghost" onClick={() => onSelect(t.id)}>Open</button>}
+              <button className="icon-btn" onClick={() => setEdit({ id: t.id, name: t.name, season: t.season ?? "" })} aria-label={`Edit ${t.name}`}><Pencil size={16}/></button>
+              <button className="icon-btn danger" disabled={busy} aria-label={`Delete ${t.name}`} onClick={async () => {
+                if (!confirm(`Delete “${t.name}”? Only an empty tournament (no teams, no matches) can be deleted.`)) return
+                const ok = await run(`${t.name} deleted`, async () => {
+                  const r = await supabase!.from("tournaments").delete().eq("id", t.id)
+                  return r.error && /foreign key|violates/i.test(r.error.message) ? { error: { message: `${t.name} still has teams or matches. Delete those first, or set it to Completed instead.` } } : r
+                })
+                if (ok) await refresh()
+              }}><Trash2 size={16}/></button>
+            </>}
+      </section>)}
+    </div>
+  </>
+}
+
 /* ---------------- Teams & players ---------------- */
-function TeamsSection({ teams, players, busy, run }: { teams: Team[]; players: Player[]; busy: boolean; run: RunFn }) {
+function TeamsSection({ teams, players, busy, run, tournamentId }: { teams: Team[]; players: Player[]; busy: boolean; run: RunFn; tournamentId: string | null }) {
   const [name, setName] = useState("")
   const [short, setShort] = useState("")
   const [open, setOpen] = useState<string | null>(null)
@@ -101,7 +199,7 @@ function TeamsSection({ teams, players, busy, run }: { teams: Team[]; players: P
 
   const addTeam = async (e: FormEvent) => {
     e.preventDefault()
-    const ok = await run(`Team “${name.trim()}” added`, () => supabase!.from("teams").insert({ name: name.trim(), short_name: short.trim().toUpperCase() }))
+    const ok = await run(`Team “${name.trim()}” added`, () => supabase!.from("teams").insert({ name: name.trim(), short_name: short.trim().toUpperCase(), ...(tournamentId ? { tournament_id: tournamentId } : {}) }))
     if (ok) { setName(""); setShort("") }
   }
   const setRole = (p: Player, role: "captain" | "vice" | "none") => run(`${p.name} updated`, async () => {
@@ -176,7 +274,7 @@ function TeamsSection({ teams, players, busy, run }: { teams: Team[]; players: P
 type MatchForm = { id?: string; umpire: string; team_a: string; team_b: string; when: string; overs: number; max_overs_per_bowler: number; stage: Match["stage"]; status: Match["status"]; toss_winner: string; batting_first: string; winner_team_id: string; result_note: string; referees: string[] }
 const emptyMatch = (): MatchForm => ({ umpire: "", team_a: "", team_b: "", when: "", overs: 16, max_overs_per_bowler: 4, stage: "league", status: "upcoming", toss_winner: "", batting_first: "", winner_team_id: "", result_note: "", referees: [] })
 
-function MatchesSection({ teams, matches, referees, assignments, teamName, busy, run }: { teams: Team[]; matches: Match[]; referees: Profile[]; assignments: { match_id: string; referee_id: string }[]; teamName: (id: string | null) => string; busy: boolean; run: RunFn }) {
+function MatchesSection({ tournamentId, teams, matches, referees, assignments, teamName, busy, run }: { tournamentId: string | null; teams: Team[]; matches: Match[]; referees: Profile[]; assignments: { match_id: string; referee_id: string }[]; teamName: (id: string | null) => string; busy: boolean; run: RunFn }) {
   const [form, setForm] = useState<MatchForm | null>(null)
   const set = <K extends keyof MatchForm>(k: K, v: MatchForm[K]) => setForm(f => f ? { ...f, [k]: v } : f)
   const matchTeams = useMemo(() => teams.filter(t => form && (t.id === form.team_a || t.id === form.team_b)), [teams, form])
@@ -197,6 +295,7 @@ function MatchesSection({ teams, matches, referees, assignments, teamName, busy,
       toss_winner: form.toss_winner || null, batting_first: form.batting_first || null,
       winner_team_id: form.status === "completed" ? (form.winner_team_id || null) : null, result_note: form.result_note.trim() || null,
       ...(form.umpire.trim() || form.id ? { umpire: form.umpire.trim() || null } : {}),
+      ...(tournamentId && !form.id ? { tournament_id: tournamentId } : {}),
     }
     const ok = await run(form.id ? "Match updated" : "Match scheduled", async () => {
       const res = form.id ? await supabase!.from("matches").update(row).eq("id", form.id).select("id").single() : await supabase!.from("matches").insert(row).select("id").single()

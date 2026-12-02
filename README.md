@@ -11,6 +11,8 @@ Built with Next.js 16, React 19, Tailwind CSS 4 and Supabase (Postgres, Auth, Re
   points table with net run rate, batting / bowling / fielding (catches) leaderboards. Updates in real time.
 - **Referees:** score assigned live matches: runs, wides, no-balls, byes, leg-byes, all wicket types with catch credit,
   automatic strike rotation and over changes, undo / delete any ball.
+- **Tournaments:** admins create tournaments (optionally copying teams and players from another one);
+  every tournament has its own teams, matches, points table and stats. Viewers switch tournament in the sidebar.
 - **Admins:** teams and players (captain / vice-captain), schedule matches with an optional umpire,
   assign referees, manage logins and roles, settle ties (share points 1–1 or play a super over).
 - **Automatic:** matches go live at the scheduled time, results are saved when the chase ends,
@@ -24,7 +26,7 @@ Built with Next.js 16, React 19, Tailwind CSS 4 and Supabase (Postgres, Auth, Re
    ```
 2. Create a Supabase project. In **SQL Editor**, run these files in order:
    1. `supabase/schema.sql`: tables, security policies, stats views and the seeded teams
-   2. `supabase/automation.sql`: scoring rules, auto results, ties / super over, umpire, auto-start job
+   2. `supabase/automation.sql`: tournaments, scoring rules, results, ties / super over, umpire, auto-start job
    3. `supabase/user-roles.sql`: lets admins assign roles to logins created in the dashboard
 3. Copy `.env.example` to `.env.local` and fill in your project URL and publishable key.
 4. Create your first admin. In Supabase, go to **Authentication → Add user** (tick *Auto Confirm User*), then run:

@@ -390,3 +390,25 @@
 .retire-btn{width:100%;border-style:dashed;color:#5d635c}
 .retire-panel{display:flex;flex-direction:column;gap:10px;border:1px solid #efd9b8;background:#fffaf2;border-radius:10px;padding:12px}
 .retire-panel>b{font-size:14px}
+
+/* ---------- Tournaments ---------- */
+.brand-lockup{flex-direction:row;align-items:center;gap:10px;min-width:0}
+.brand-icon{flex:0 0 38px;height:38px;border-radius:10px;background:#155b84;color:#fff;display:grid;place-items:center}
+.brand-text{min-width:0;display:flex;flex-direction:column;gap:3px}
+.brand-text b{font-size:15px;line-height:1.2;color:#1d271e;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.brand-text small{font-size:8px;letter-spacing:1.5px;color:#858b82}
+label.season-select{position:relative;cursor:pointer}
+.season-select select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px}
+.season-pick{flex:1;min-width:0}
+.season-pick b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.admin-tabs.four{grid-template-columns:repeat(4,1fr)}
+.admin-scope{display:flex;align-items:center;gap:8px;background:#eaf3f8;color:#155b84;border-radius:10px;padding:9px 12px;font-size:13px}
+.tournament-item{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.tournament-item b{display:block;font-size:15px}
+.tournament-item select{width:auto;flex:0 0 130px}
+.tournament-item.is-current{border-color:#9cc3da;box-shadow:0 0 0 2px #eaf3f8}
+@media(max-width:700px){
+  .admin-tabs.four button{font-size:12px;padding:0 2px}
+  .tournament-item>.grow{flex-basis:100%}
+  .tournament-item select{flex:1}
+}

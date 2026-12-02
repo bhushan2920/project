@@ -3,8 +3,8 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'ElabAssist Cricket Tournament',
-  description: 'Follow live matches, tournament standings, fixtures, and player stats from the ElabAssist Office Cricket League.',
+  title: 'Cricket Tournament',
+  description: 'Follow live matches, tournament standings, fixtures, and player stats.',
   generator: 'v0.app',
   icons: {
     icon: [
