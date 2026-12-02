@@ -5,6 +5,7 @@ import { ArrowLeftRight, Flag, Play, RotateCcw, Trash2, Trophy, X } from "lucide
 import { supabase } from "@/lib/supabase"
 import type { Profile } from "@/lib/auth"
 import { ballDescription, ballLabel } from "@/lib/ball-label"
+import { useDialog } from "@/components/dialog"
 
 type Team = { id: string; name: string; short_name: string }
 type Player = { id: string; team_id: string; name: string }
@@ -12,10 +13,13 @@ type Match = {
   id: string; team_a: string; team_b: string; scheduled_at: string; overs: number; max_overs_per_bowler: number
   stage: string; status: "upcoming" | "live" | "completed"; toss_winner: string | null; batting_first: string | null
   winner_team_id?: string | null; result_note?: string | null; umpire?: string | null; tie_resolution?: "shared" | "super_over" | null
+  super_overs?: number
 }
-/** 1, 2 = main innings; 3, 4 = super over (side that batted 2nd bats first). */
-type Inn = 1 | 2 | 3 | 4
-const INN_LABEL: Record<Inn, string> = { 1: "1st innings", 2: "2nd innings", 3: "Super over 1", 4: "Super over 2" }
+/** 1, 2 = main innings; super over k = innings 2k+1 and 2k+2 (up to 4 super overs). */
+type Inn = number
+const MAX_SUPER_OVERS = 4
+const soOf = (i: Inn) => Math.floor((i - 1) / 2) // super over number of an innings (0 = main)
+const innLabel = (i: Inn) => i === 1 ? "1st innings" : i === 2 ? "2nd innings" : `Super over ${soOf(i)} · ${i % 2 === 1 ? "1st" : "2nd"} side`
 const MATCH_COLS = "id,team_a,team_b,scheduled_at,overs,max_overs_per_bowler,stage,status,toss_winner,batting_first,winner_team_id,result_note"
 type ExtraType = "none" | "wide" | "noball" | "bye" | "legbye" | "retired" // retired = event between deliveries, not a ball
 type WicketType = "bowled" | "caught" | "lbw" | "run_out" | "stumped" | "hit_wicket" | "retired_out" | "obstructing_field"
@@ -59,6 +63,7 @@ function afterBall(b: Pick<Ball, "striker_id" | "non_striker_id" | "bowler_id" |
 
 export default function ScorePanel({ profile, onChanged }: { profile: Profile; onChanged: () => void }) {
   const isAdmin = profile.role === "admin"
+  const dlg = useDialog()
   const [matches, setMatches] = useState<Match[]>([])
   const [teams, setTeams] = useState<Team[]>([])
   const [players, setPlayers] = useState<Player[]>([])
@@ -87,8 +92,8 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     if (!supabase) return
     const statuses = isAdmin ? ["upcoming", "live", "completed"] : ["live", "completed"]
     // Newer columns exist only after supabase/automation.sql has been run; fall back if not.
-    let mq: { data: unknown[] | null; error: { message: string } | null } = await supabase.from("matches").select(`${MATCH_COLS},umpire,tie_resolution`).in("status", statuses).order("scheduled_at")
-    if (mq.error && /umpire|tie_resolution/.test(mq.error.message)) { setSchemaOld(true); mq = await supabase.from("matches").select(MATCH_COLS).in("status", statuses).order("scheduled_at") }
+    let mq: { data: unknown[] | null; error: { message: string } | null } = await supabase.from("matches").select(`${MATCH_COLS},umpire,tie_resolution,super_overs`).in("status", statuses).order("scheduled_at")
+    if (mq.error && /umpire|tie_resolution|super_overs/.test(mq.error.message)) { setSchemaOld(true); mq = await supabase.from("matches").select(MATCH_COLS).in("status", statuses).order("scheduled_at") }
     const [m, t, p, mine] = await Promise.all([
       Promise.resolve(mq),
       supabase.from("teams").select("id,name,short_name"),
@@ -120,7 +125,9 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     let cancelled = false
     loadBalls(selectedId).then(list => {
       if (cancelled) return
-      const inn = list.reduce<number>((mx, b) => Math.max(mx, b.innings), 1) as Inn
+      const m = matches.find(x => x.id === selectedId)
+      const so = m?.tie_resolution === "super_over" ? (m.super_overs ?? 1) : 0
+      const inn = Math.max(list.reduce<number>((mx, b) => Math.max(mx, b.innings), 1), so ? 2 * so + 1 : 1)
       setInnings(inn); restoreFrom(list, inn)
     })
     const channel = supabase!.channel(`score-${selectedId}`)
@@ -142,8 +149,11 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   /* ---------- derived match state ---------- */
   const teamName = (id: string | null) => teams.find(t => t.id === id)?.name ?? "—"
   const otherSide = match?.batting_first ? (match.batting_first === match.team_a ? match.team_b : match.team_a) : null
-  const battingTeam = match?.batting_first ? (innings === 1 || innings === 4 ? match.batting_first : otherSide) : null
+  /** 1 = batting_first, 2 = other; super overs alternate: SO1 other then first, SO2 first then other, ... */
+  const battingOf = (i: Inn) => !match?.batting_first ? null : (i === 1 || (i > 2 && (i - 3) % 4 === 1) || (i > 2 && (i - 3) % 4 === 2)) ? match.batting_first : otherSide
+  const battingTeam = battingOf(innings)
   const superOver = match?.tie_resolution === "super_over"
+  const soCount = superOver ? (match?.super_overs || 1) : 0
   const fieldingTeam = match && battingTeam ? (battingTeam === match.team_a ? match.team_b : match.team_a) : null
   const inningsBalls = useMemo(() => balls.filter(b => b.innings === innings), [balls, innings])
   const summary = (inn: Inn) => {
@@ -156,14 +166,14 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   const fieldingSquad = players.filter(p => p.team_id === fieldingTeam)
   const outIds = new Set(inningsBalls.map(b => b.player_out_id).filter(Boolean) as string[])
   const availableBatters = battingSquad.filter(p => !outIds.has(p.id))
-  const second = summary(2), so1 = summary(3)
+  const second = summary(2)
   // super over: 1 over (6 legal balls), 2 wickets
   const quotaOf = (inn: Inn) => inn > 2 ? 6 : (match?.overs ?? 0) * 6
-  const allOutOf = (inn: Inn) => inn > 2 ? 2 : Math.max(1, players.filter(p => p.team_id === (inn === 1 || inn === 4 ? match?.batting_first : otherSide)).length - 1)
+  const allOutOf = (inn: Inn) => inn > 2 ? 2 : Math.max(1, players.filter(p => p.team_id === battingOf(inn)).length - 1)
   const isDone = (inn: Inn) => { const s = summary(inn); return s.legal >= quotaOf(inn) || s.wickets >= allOutOf(inn) }
   const quota = quotaOf(innings)
   const maxWickets = allOutOf(innings)
-  const target = innings === 2 ? first.runs + 1 : innings === 4 ? so1.runs + 1 : null
+  const target = innings % 2 === 0 ? summary(innings - 1).runs + 1 : null
   const firstDone = !!match && isDone(1)
   const mainTied = !!match && isDone(1) && (isDone(2) || second.runs > first.runs) && second.runs === first.runs && balls.some(b => b.innings === 2)
   const bowlerMax = innings > 2 ? 6 : (match?.max_overs_per_bowler ?? 0) * 6
@@ -224,7 +234,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     if (!retire?.who) return setError("Choose which batter is retiring.")
     const name = players.find(p => p.id === retire.who)?.name
     if (retire.kind === "out") {
-      if (!confirm(`${name} retired OUT?\n\nCounts as a wicket, but NOT as a ball. They cannot bat again in this innings.`)) return
+      if (!(await dlg.confirm({ title: `${name} retired out?`, message: "This counts as a wicket but NOT as a ball. No runs are added, the over does not change, and they cannot bat again in this innings.", confirmLabel: "Record retired out", tone: "danger" }))) return
       return record(0, retire.who)
     }
     // retired hurt: not out and not a ball, nothing to save; just free the crease (they can return later)
@@ -234,7 +244,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   }
 
   const removeBall = async (b: Ball) => {
-    if (!confirm(`Delete ball ${b.over_no}.${b.ball_no} (${ballLabel(b)})? Totals will be recalculated.`)) return
+    if (!(await dlg.confirm({ title: `Delete ball ${b.over_no}.${b.ball_no} (${ballLabel(b)})?`, message: <>{ballDescription(b)}. The score, overs and player stats are recalculated.</>, confirmLabel: "Delete ball", tone: "danger" }))) return
     if (await run(() => supabase!.from("balls").delete().eq("id", b.id))) {
       const list = await loadBalls(b.match_id); restoreFrom(list, innings); onChanged()
     }
@@ -262,11 +272,12 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     if (!match || !match.batting_first) return null
     const chasing = otherSide!
     const chasingSquad = players.filter(p => p.team_id === chasing).length
-    if (superOver && balls.some(b => b.innings === 4)) {
-      const so2 = summary(4)
-      if (so2.runs > so1.runs) return { winner: match.batting_first, tied: false, note: `${teamName(match.batting_first)} won the super over (${so2.runs}/${so2.wickets} vs ${so1.runs}/${so1.wickets})` }
-      if (so1.runs > so2.runs) return { winner: chasing, tied: false, note: `${teamName(chasing)} won the super over (${so1.runs}/${so1.wickets} vs ${so2.runs}/${so2.wickets})` }
-      return { winner: null, tied: true, note: `Super over tied (${so1.runs} each)` }
+    if (superOver && soCount > 0 && balls.some(b => b.innings === 2 * soCount + 2)) {
+      const ia = 2 * soCount + 1, ib = ia + 1, a = summary(ia), b = summary(ib)
+      const label = soCount === 1 ? "the super over" : `super over ${soCount}`
+      if (b.runs > a.runs) return { winner: battingOf(ib), tied: false, note: `${teamName(battingOf(ib))} won ${label} (${b.runs}/${b.wickets} vs ${a.runs}/${a.wickets})` }
+      if (a.runs > b.runs) return { winner: battingOf(ia), tied: false, note: `${teamName(battingOf(ia))} won ${label} (${a.runs}/${a.wickets} vs ${b.runs}/${b.wickets})` }
+      return { winner: null, tied: true, note: `${label.charAt(0).toUpperCase() + label.slice(1)} tied (${a.runs} each)` }
     }
     if (second.runs > first.runs) { const w = Math.max(0, chasingSquad - 1 - second.wickets); return { winner: chasing, tied: false, note: `${teamName(chasing)} won by ${w} wicket${w === 1 ? "" : "s"}` } }
     if (first.runs > second.runs) { const r = first.runs - second.runs; return { winner: match.batting_first, tied: false, note: `${teamName(match.batting_first)} won by ${r} run${r === 1 ? "" : "s"}` } }
@@ -277,10 +288,10 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   const submitResult = async (force = false) => {
     if (!match) return
     const preview = previewResult()
-    const question = force
-      ? "End the match now? It will be saved as NO RESULT (1 point each). An admin can change the winner later in Manage tournament → Matches."
-      : `Submit the final result?\n\n${preview?.note ?? ""}\n\nAfter submitting, the points table and stats update and the match can no longer be scored.`
-    if (!confirm(question)) return
+    const confirmed = force
+      ? await dlg.confirm({ title: "End the match now?", message: "The match is saved as NO RESULT and each team gets 1 point. An admin can set a winner later in Manage tournament → Matches.", confirmLabel: "End match", tone: "danger" })
+      : await dlg.confirm({ title: "Submit the final result?", message: <><p className="dlg-result">{preview?.note}</p>The points table and player stats update, and the match can no longer be scored.</>, confirmLabel: "Submit result" })
+    if (!confirmed) return
     const ok = await run(async () => {
       const r = await supabase!.rpc("finish_match", { p_match_id: match.id, p_force: force })
       // automation.sql not installed yet: admins can still save directly
@@ -299,8 +310,13 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
 
   /** Tied match: share points 1–1 or play a super over (admin or this match's referee). */
   const resolveTie = async (m: Match, choice: "shared" | "super_over") => {
-    const msg = choice === "shared" ? "Save the tie and share the points? Each team gets 1 point." : "Start a super over? 1 over and 2 wickets per side; the team that batted second bats first."
-    if (!confirm(msg)) return
+    const next = (m.tie_resolution === "super_over" ? (m.super_overs || 1) : 0) + 1
+    const confirmed = choice === "shared"
+      ? await dlg.confirm({ title: "Share the points?", message: "The tie is saved and each team gets 1 point. This ends the match.", confirmLabel: "Share points (1–1)" })
+      : await dlg.confirm({ title: next === 1 ? "Start a super over?" : `Start super over ${next}?`, message: next === 1
+          ? "Each side gets 1 over and 2 wickets. The team that batted second in the match bats first."
+          : `Super over ${next - 1} was tied. Each side again gets 1 over and 2 wickets; the team that batted second in the last super over bats first.`, confirmLabel: next === 1 ? "Start super over" : `Start super over ${next}` })
+    if (!confirmed) return
     const ok = await run(async () => {
       const r = await supabase!.rpc("resolve_tie", { p_match_id: m.id, p_choice: choice })
       if (r.error && /function|schema cache/i.test(r.error.message)) return { error: { message: "Run supabase/automation.sql in Supabase first — it adds ties and super overs." } }
@@ -308,7 +324,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     })
     if (!ok) return
     await loadMatches(); onChanged()
-    if (choice === "super_over") { setNotice("Super over started. Score it below."); setSelectedId(m.id); const list = await loadBalls(m.id); setInnings(3); restoreFrom(list, 3) }
+    if (choice === "super_over") { setNotice(`Super over ${next} started. Score it below.`); setSelectedId(m.id); const list = await loadBalls(m.id); setInnings(2 * next + 1); restoreFrom(list, 2 * next + 1) }
     else { setNotice("Tie saved — points shared, 1 each. The points table is updated."); setSelectedId(null) }
   }
   /* ---------- views ---------- */
@@ -363,7 +379,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   return <div className="admin score">
     {header}
     <div className="innings-switch">
-      {((superOver ? [1, 2, 3, 4] : [1, 2]) as Inn[]).map(i => { const locked = i > 1 && !isDone((i - 1) as Inn) && !balls.some(b => b.innings === i) && !(i === 3 && mainTied); return <button key={i} disabled={locked} title={locked ? "Available when the previous innings ends" : undefined} className={innings === i ? "active" : ""} onClick={() => { setInnings(i); restoreFrom(balls, i) }}>{INN_LABEL[i]}</button> })}
+      {[1, 2, ...Array.from({ length: soCount * 2 }, (_, k) => k + 3)].map(i => { const locked = i > 1 && !isDone(i - 1) && !balls.some(b => b.innings === i) && !(i % 2 === 1 && i > 2); return <button key={i} disabled={locked} title={locked ? "Available when the previous innings ends" : undefined} className={innings === i ? "active" : ""} onClick={() => { setInnings(i); restoreFrom(balls, i) }}>{innLabel(i)}</button> })}
     </div>
 
     <div className="score-board">
@@ -379,16 +395,23 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     {error && <div className="admin-msg error"><span>{error}</span><button onClick={() => setError(null)} aria-label="Dismiss"><X size={14}/></button></div>}
 
     {inningsOver ? <div className="admin-card admin-form">
-      <h3><Flag size={16}/> {innings === 1 ? "1st innings complete" : innings === 3 ? "Super over: 1st side done" : innings === 2 && mainTied && !superOver ? "Scores level — match tied!" : "Last ball done — check and confirm"}</h3>
-      {innings === 1 || innings === 3
-        ? <><p className="muted">{teamName(fieldingTeam)} need {cur.runs + 1} to win{innings === 3 ? " the super over" : ""}.</p><button className="btn-primary" onClick={() => { const n = (innings + 1) as Inn; setInnings(n); restoreFrom(balls, n) }}>{innings === 1 ? "Start 2nd innings" : "Start 2nd super over"}</button></>
+      <h3><Flag size={16}/> {innings === 1 ? "1st innings complete" : innings % 2 === 1 ? `Super over ${soOf(innings)}: 1st side done` : innings === 2 && mainTied && !superOver ? "Scores level — match tied!" : innings > 2 && soOf(innings) < soCount ? `Super over ${soOf(innings)} was tied` : innings > 2 && previewResult()?.tied ? `Super over ${soOf(innings)} tied!` : "Last ball done — check and confirm"}</h3>
+      {innings % 2 === 1
+        ? <><p className="muted">{teamName(fieldingTeam)} need {cur.runs + 1} to win{innings > 2 ? ` super over ${soOf(innings)}` : ""}.</p><button className="btn-primary" onClick={() => { const n = innings + 1; setInnings(n); restoreFrom(balls, n) }}>{innings === 1 ? "Start 2nd innings" : `Start 2nd side of super over ${soOf(innings)}`}</button></>
+        : innings > 2 && soOf(innings) < soCount
+          ? <><p className="muted">This super over was tied, so super over {soCount} is being played.</p><button className="btn-primary" onClick={() => { const n = 2 * soCount + 1; setInnings(n); restoreFrom(balls, n) }}>Go to super over {soCount}</button></>
         : <>
           <div className="result-preview"><small>Result (not saved yet)</small><b>{previewResult()?.note}</b></div>
           <p className="muted">Check the last balls below. If something is wrong, use <b>Undo last ball</b> or tap a ball to delete it, then score it again.</p>
           {innings === 2 && mainTied && !superOver
             ? <div className="tie-actions"><button className="btn-ghost" disabled={busy} onClick={() => resolveTie(match, "shared")}>Share points (1–1)</button><button className="btn-primary" disabled={busy} onClick={() => resolveTie(match, "super_over")}>Play super over</button></div>
-            : innings === 4 && previewResult()?.tied
-              ? <div className="tie-actions"><button className="btn-primary" disabled={busy} onClick={() => resolveTie(match, "shared")}>Save tie — share points (1–1)</button></div>
+            : innings > 2 && previewResult()?.tied
+              ? <div className="tie-actions">
+                  <button className="btn-ghost" disabled={busy} onClick={() => resolveTie(match, "shared")}>Share points (1–1)</button>
+                  {soCount < MAX_SUPER_OVERS
+                    ? <button className="btn-primary" disabled={busy} onClick={() => resolveTie(match, "super_over")}>Play super over {soCount + 1}</button>
+                    : <small className="muted">Maximum of {MAX_SUPER_OVERS} super overs reached — share the points.</small>}
+                </div>
               : <div className="tie-actions"><button className="btn-ghost" disabled={busy || !inningsBalls.length} onClick={undo}><RotateCcw size={15}/> Undo last ball</button><button className="btn-primary" disabled={busy} onClick={() => submitResult(false)}><Trophy size={15}/> Confirm & submit result</button></div>}
         </>}
     </div> : <>

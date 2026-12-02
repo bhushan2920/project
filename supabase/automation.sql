@@ -14,6 +14,8 @@
 -- 8) Retired out is recorded between deliveries (extra_type 'retired'): it never counts as a ball.
 -- 9) Tournaments: every team and match belongs to a tournament. Existing data goes into the first one,
 --    'BPHT Tournament'. Team names are unique per tournament. Stats views carry tournament_id.
+-- 10) Repeated super overs: if a super over is tied, choose another super over (up to 4) or share points.
+--     Super over k uses innings 2k+1 and 2k+2; the side that batted second in the previous one bats first.
 
 begin;
 
@@ -22,9 +24,11 @@ alter table public.matches add column if not exists umpire text;
 alter table public.matches add column if not exists tie_resolution text;
 alter table public.matches drop constraint if exists matches_tie_resolution_check;
 alter table public.matches add constraint matches_tie_resolution_check check (tie_resolution in ('shared','super_over'));
--- innings 3 and 4 are the super over
+-- innings 3+ are super overs: super over k = innings 2k+1 and 2k+2 (up to 4 super overs)
 alter table public.balls drop constraint if exists balls_innings_check;
-alter table public.balls add constraint balls_innings_check check (innings between 1 and 4);
+alter table public.balls add constraint balls_innings_check check (innings between 1 and 10);
+alter table public.matches add column if not exists super_overs smallint not null default 0;
+update public.matches set super_overs = 1 where tie_resolution = 'super_over' and super_overs = 0;
 -- 'retired' = a batter retiring between deliveries: not a ball, no runs (stored with wicket_type retired_out)
 alter table public.balls drop constraint if exists balls_extra_type_check;
 alter table public.balls add constraint balls_extra_type_check check (extra_type in ('none','wide','noball','bye','legbye','retired'));
@@ -80,10 +84,11 @@ create trigger matches_check_tournament before insert or update of team_a, team_
 for each row execute function public.matches_check_tournament();
 
 -- ---------- helpers ----------
--- Team batting in an innings: 1 = batting_first, 2 = other side, 3 (super over) = side that batted 2nd, 4 = batting_first.
+-- Team batting in an innings. 1 = batting_first, 2 = other side. Super overs alternate who goes first:
+-- SO1 (3,4) other then batting_first, SO2 (5,6) batting_first then other, SO3 (7,8) other then batting_first ...
 create or replace function public.batting_team(p_match_id uuid, p_innings smallint)
 returns uuid language sql stable security definer set search_path = ''
-as $$ select case when p_innings in (1, 4) then m.batting_first
+as $$ select case when p_innings = 1 or (p_innings > 2 and (p_innings - 3) % 4 in (1, 2)) then m.batting_first
                   else case when m.batting_first = m.team_a then m.team_b else m.team_a end end
       from public.matches m where m.id = p_match_id $$;
 
@@ -113,8 +118,8 @@ begin
   select * into m from public.matches where id = new.match_id;
   if m.status <> 'live' then raise exception 'Match is not live. Start the match first.'; end if;
   if m.batting_first is null then raise exception 'Set the toss and batting-first team before scoring.'; end if;
-  if new.innings > 2 and m.tie_resolution is distinct from 'super_over' then
-    raise exception 'There is no super over for this match.';
+  if new.innings > 2 and (m.tie_resolution is distinct from 'super_over' or new.innings > 2 + 2 * m.super_overs) then
+    raise exception 'There is no such super over for this match.';
   end if;
 
   bat := public.batting_team(new.match_id, new.innings);
@@ -139,7 +144,7 @@ begin
   select l.quota, l.all_out into quota, all_out from public.innings_limits(new.match_id, new.innings) l;
   if legal_now >= quota then raise exception 'All overs have been bowled in this innings.'; end if;
   if wkts_now >= all_out then raise exception 'The batting side is all out.'; end if;
-  if new.innings in (2, 4) and runs_now > rp then raise exception 'Target already reached.'; end if;
+  if new.innings % 2 = 0 and runs_now > rp then raise exception 'Target already reached.'; end if;
 
   -- right players on the right side
   if new.striker_id = new.non_striker_id then raise exception 'Striker and non-striker must be different.'; end if;
@@ -238,6 +243,7 @@ declare
   chasing uuid;
   r1 int; r2 int; w2 int; l2 int; n2 int; all_out int;
   r3 int; w3 int; r4 int; w4 int; l4 int; n4 int;
+  ia smallint; ib smallint; so_label text;
   main_done boolean;
 begin
   done := false; main_tied := false; winner := null; note := null;
@@ -253,17 +259,20 @@ begin
   main_done := n2 > 0 and (r2 > r1 or l2 >= m.overs * 6 or w2 >= all_out);
   main_tied := main_done and r1 = r2;
 
-  if main_tied and m.tie_resolution = 'super_over' then
+  if main_tied and m.tie_resolution = 'super_over' and m.super_overs > 0 then
+    -- only the latest super over decides; earlier ones were tied
+    ia := (2 * m.super_overs + 1)::smallint; ib := (2 * m.super_overs + 2)::smallint;
+    so_label := case when m.super_overs = 1 then 'the super over' else 'super over ' || m.super_overs end;
     select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null)
-      into r3, w3 from public.balls where match_id = p_match_id and innings = 3;
+      into r3, w3 from public.balls where match_id = p_match_id and innings = ia;
     select coalesce(sum(runs_off_bat + extra_runs), 0), count(*) filter (where wicket_type is not null),
            count(*) filter (where extra_type not in ('wide','noball','retired')), count(*)
-      into r4, w4, l4, n4 from public.balls where match_id = p_match_id and innings = 4;
+      into r4, w4, l4, n4 from public.balls where match_id = p_match_id and innings = ib;
     done := n4 > 0 and (r4 > r3 or l4 >= 6 or w4 >= 2);
     if done then
-      if r4 > r3 then winner := m.batting_first; note := (select name from public.teams where id = m.batting_first) || ' won the super over (' || r4 || '/' || w4 || ' vs ' || r3 || '/' || w3 || ')';
-      elsif r3 > r4 then winner := chasing; note := (select name from public.teams where id = chasing) || ' won the super over (' || r3 || '/' || w3 || ' vs ' || r4 || '/' || w4 || ')';
-      else note := 'Super over tied (' || r3 || ' each)';
+      if r4 > r3 then winner := public.batting_team(p_match_id, ib); note := (select name from public.teams where id = winner) || ' won ' || so_label || ' (' || r4 || '/' || w4 || ' vs ' || r3 || '/' || w3 || ')';
+      elsif r3 > r4 then winner := public.batting_team(p_match_id, ia); note := (select name from public.teams where id = winner) || ' won ' || so_label || ' (' || r3 || '/' || w3 || ' vs ' || r4 || '/' || w4 || ')';
+      else note := initcap(so_label) || ' tied (' || r3 || ' each) — another super over or share points';
       end if;
     end if;
     return;
@@ -295,7 +304,7 @@ begin
   select * into o from public.match_outcome(p_match_id);
   -- a correction broke the tie: forget the tie decision
   if m.tie_resolution is not null and not o.main_tied then
-    update public.matches set tie_resolution = null where id = p_match_id;
+    update public.matches set tie_resolution = null, super_overs = 0 where id = p_match_id;
   end if;
   -- a completed match whose deciding ball was deleted goes back to live
   if m.status = 'completed' and not o.done and exists (select 1 from public.balls where match_id = p_match_id) then
@@ -353,17 +362,22 @@ begin
   end if;
   select * into o from public.match_outcome(p_match_id);
   if not o.main_tied then raise exception 'The scores are not level'; end if;
+  -- a decision is due when the main innings are level (no super over yet) or the latest super over is tied
+  if m.tie_resolution = 'super_over' and not (o.done and o.winner is null) then
+    raise exception 'Finish the current super over first';
+  end if;
+  if m.tie_resolution = 'shared' then raise exception 'This tie has already been settled'; end if;
   if p_choice = 'shared' then
-    if m.tie_resolution = 'super_over' and not (o.done and o.winner is null) then
-      raise exception 'Finish the super over first';
-    end if;
     update public.matches set status = 'completed', winner_team_id = null,
       tie_resolution = coalesce(m.tie_resolution, 'shared'),
-      result_note = case when m.tie_resolution = 'super_over' then 'Super over tied — points shared (1 each)' else 'Match tied — points shared (1 each)' end
+      result_note = case when m.super_overs > 0
+        then 'Tied after ' || m.super_overs || case when m.super_overs = 1 then ' super over' else ' super overs' end || ' — points shared (1 each)'
+        else 'Match tied — points shared (1 each)' end
       where id = p_match_id;
   elsif p_choice = 'super_over' then
-    if m.tie_resolution is not null then raise exception 'A super over has already been chosen'; end if;
-    update public.matches set tie_resolution = 'super_over', status = 'live', winner_team_id = null, result_note = 'Super over in progress' where id = p_match_id;
+    if m.super_overs >= 4 then raise exception 'Maximum of 4 super overs reached — share the points'; end if;
+    update public.matches set tie_resolution = 'super_over', super_overs = m.super_overs + 1, status = 'live', winner_team_id = null,
+      result_note = 'Super over ' || (m.super_overs + 1) || ' in progress' where id = p_match_id;
   else
     raise exception 'Choice must be shared or super_over';
   end if;
@@ -406,7 +420,7 @@ end $fix$;
 -- ---------- stats views (same columns as before; super over excluded) ----------
 create or replace view public.innings_totals with (security_invoker=true) as
 select m.id match_id, b.innings,
-       case when b.innings in (1,4) then m.batting_first else case when m.batting_first=m.team_a then m.team_b else m.team_a end end batting_team,
+       case when b.innings = 1 or (b.innings > 2 and (b.innings - 3) % 4 in (1, 2)) then m.batting_first else case when m.batting_first=m.team_a then m.team_b else m.team_a end end batting_team,
        coalesce(sum(b.runs_off_bat+b.extra_runs),0)::bigint runs,
        count(*) filter(where b.extra_type not in ('wide','noball','retired'))::integer legal_balls,
        count(*) filter(where b.wicket_type is not null)::integer wickets,

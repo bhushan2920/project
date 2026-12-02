@@ -8,6 +8,7 @@ import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, ChevronDow
 import { isSupabaseConfigured } from "@/lib/supabase"
 import { signOut, useAuth } from "@/lib/auth"
 import SignInDialog from "@/components/sign-in-dialog"
+import { useDialog } from "@/components/dialog"
 import { fetchTournamentData, fetchTournaments, subscribeToTournament, teamColor, type FixtureRow, type TeamRow, type Tournament, type TournamentData } from "@/lib/tournament-data"
 
 type Tab = "Home" | "Fixtures" | "Points table" | "Stats" | "Teams" | "Score" | "Admin"
@@ -54,6 +55,7 @@ export default function TournamentDashboard() {
   const [data, setData] = useState<TournamentData>(demoData)
   const [source, setSource] = useState<"loading" | "live" | "demo">(isSupabaseConfigured ? "loading" : "demo")
   const [loadError, setLoadError] = useState<string | null>(null)
+  const dlg = useDialog()
   const [showSignIn, setShowSignIn] = useState(false)
   const [openMatch, setOpenMatch] = useState<string | null>(null)
   const [openSquad, setOpenSquad] = useState<string | null>(null)
@@ -126,7 +128,7 @@ export default function TournamentDashboard() {
           </label>
         : <div className="season-select"><span className="season-icon"><Trophy size={16}/></span><span><b>Cricket Tournament</b><small>{isAdmin ? "Create one in Manage tournament" : "No tournament yet"}</small></span></div>}
       <div className="nav-caption">MENU</div><nav className="main-nav" aria-label="Main navigation">{nav.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${tab === label ? "active" : ""}`} onClick={() => { setTab(label); setMobileMenu(false) }}><Icon size={17}/>{label}{label === "Fixtures" && <span className="nav-count">{fixtures.length}</span>}</button>)}</nav>
-      <div className="sidebar-bottom">{isStaff && <><div className="season-label">{isAdmin ? "ADMIN" : "REFEREE"}</div><button className={`nav-item ${tab === "Score" ? "active" : ""}`} onClick={() => { setTab("Score"); setMobileMenu(false) }}><ClipboardPen size={17}/>Score matches</button>{isAdmin && <button className={`nav-item ${tab === "Admin" ? "active" : ""}`} onClick={() => { setTab("Admin"); setMobileMenu(false) }}><Settings size={17}/>Manage tournament</button>}</>}<div className="help-card"><div className="help-icon"><CircleHelp size={17}/></div><b>Need a hand?</b><span>Get help with the tournament</span><button onClick={() => alert("Ask your tournament admin for help.")}>Contact admin <ArrowRight size={13}/></button></div><div className="profile-row"><span className="avatar">{initials || "EA"}</span><span className="profile-copy"><b>{displayName}</b><small>{roleLabel}</small></span>{session ? <button aria-label="Sign out" title="Sign out" onClick={() => signOut()}><LogOut size={15}/></button> : <button aria-label="Sign in" title="Sign in" onClick={() => setShowSignIn(true)}><ChevronDown size={15}/></button>}</div></div>
+      <div className="sidebar-bottom">{isStaff && <><div className="season-label">{isAdmin ? "ADMIN" : "REFEREE"}</div><button className={`nav-item ${tab === "Score" ? "active" : ""}`} onClick={() => { setTab("Score"); setMobileMenu(false) }}><ClipboardPen size={17}/>Score matches</button>{isAdmin && <button className={`nav-item ${tab === "Admin" ? "active" : ""}`} onClick={() => { setTab("Admin"); setMobileMenu(false) }}><Settings size={17}/>Manage tournament</button>}</>}<div className="help-card"><div className="help-icon"><CircleHelp size={17}/></div><b>Need a hand?</b><span>Get help with the tournament</span><button onClick={() => dlg.notice({ title: "Need help?", message: "Contact your tournament admin for team changes, match schedules, scores or a login. Admins and referees can sign in from the top-right button.", okLabel: "Got it" })}>Contact admin <ArrowRight size={13}/></button></div><div className="profile-row"><span className="avatar">{initials || "EA"}</span><span className="profile-copy"><b>{displayName}</b><small>{roleLabel}</small></span>{session ? <button aria-label="Sign out" title="Sign out" onClick={() => signOut()}><LogOut size={15}/></button> : <button aria-label="Sign in" title="Sign in" onClick={() => setShowSignIn(true)}><ChevronDown size={15}/></button>}</div></div>
     </aside>
     {showSignIn && <SignInDialog onClose={() => setShowSignIn(false)}/>}
     {openMatch && <MatchCentre matchId={openMatch} onClose={() => setOpenMatch(null)}/>}

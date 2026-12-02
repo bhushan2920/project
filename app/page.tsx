@@ -1,5 +1,6 @@
 import TournamentDashboard from "@/components/tournament-dashboard"
+import { DialogProvider } from "@/components/dialog"
 
 export default function Page() {
-  return <TournamentDashboard />
+  return <DialogProvider><TournamentDashboard /></DialogProvider>
 }

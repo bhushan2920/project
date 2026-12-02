@@ -9,7 +9,7 @@ import { ballDescription, ballLabel } from "@/lib/ball-label"
 type Team = { id: string; name: string; short_name: string }
 type Player = { id: string; team_id: string; name: string; is_captain: boolean; is_vice_captain: boolean }
 type Match = { id: string; team_a: string; team_b: string; scheduled_at: string; overs: number; stage: string; status: "upcoming" | "live" | "completed"; toss_winner: string | null; batting_first: string | null; winner_team_id: string | null; result_note: string | null; umpire?: string | null; tie_resolution?: string | null }
-type Inn = 1 | 2 | 3 | 4
+type Inn = number // 1, 2 main innings; super over k = 2k+1 and 2k+2
 type Ball = { id: number; innings: Inn; over_no: number; ball_no: number; striker_id: string; non_striker_id: string; bowler_id: string; runs_off_bat: number; extra_type: string; extra_runs: number; wicket_type: string | null; player_out_id: string | null; fielder_id: string | null }
 type View = "Scorecard" | "Squads" | "Overs"
 
@@ -57,10 +57,13 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
   const name = useCallback((id: string | null) => players.find(p => p.id === id)?.name ?? "—", [players])
   const team = (id: string | null) => teams.find(t => t.id === id)
   // 1 and 4 = side that batted first; 2 and 3 = the other side (super over: side that batted 2nd goes first)
-  const battingIn = (i: Inn) => !match?.batting_first ? null : (i === 1 || i === 4) ? match.batting_first : match.batting_first === match.team_a ? match.team_b : match.team_a
+  // same rule as the database: super overs alternate which side bats first
+  const battingIn = (i: Inn) => !match?.batting_first ? null : (i === 1 || (i > 2 && [1, 2].includes((i - 3) % 4))) ? match.batting_first : match.batting_first === match.team_a ? match.team_b : match.team_a
   const totals = (i: Inn) => { const l = balls.filter(b => b.innings === i); return { runs: l.reduce((s, b) => s + b.runs_off_bat + b.extra_runs, 0), wkts: l.filter(b => b.wicket_type).length, legal: l.filter(legal).length, any: l.length > 0 } }
   const currentInnings = balls.reduce<number>((mx, b) => Math.max(mx, b.innings), 1) as Inn
   const hasSuperOver = balls.some(b => b.innings > 2) || match?.tie_resolution === "super_over"
+  const maxInn = balls.reduce<number>((mx, b) => Math.max(mx, b.innings), 2)
+  const soCount = Math.max(Math.ceil((maxInn - 2) / 2), match?.tie_resolution === "super_over" ? 1 : 0)
   const shownInnings = innings ?? currentInnings
   const shownView: View = view ?? (match?.status === "upcoming" || balls.length === 0 ? "Squads" : "Scorecard")
 
@@ -100,12 +103,14 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
   if (error) return <Shell onClose={onClose}><p className="muted">{error}</p></Shell>
   if (!match) return <Shell onClose={onClose}><p className="muted">Loading match…</p></Shell>
 
-  const t1 = totals(1), t2 = totals(2), t3 = totals(3), t4 = totals(4)
+  const t1 = totals(1), t2 = totals(2)
+  // latest super over (the one that decides)
+  const soA = 2 * soCount + 1, soB = soA + 1, t3 = totals(soA), t4 = totals(soB)
   const scoreFor = (teamId: string) => { const i = battingIn(1) === teamId ? t1 : battingIn(2) === teamId ? t2 : null; return i && i.any ? `${i.runs}/${i.wkts}` : "—" }
   const oversFor = (teamId: string) => { const i = battingIn(1) === teamId ? t1 : battingIn(2) === teamId ? t2 : null; return i && i.any ? `${ov(i.legal)} ov` : "" }
   const chaseInfo = match.status !== "live" ? null
-    : t4.any ? `Super over: ${team(battingIn(4))?.name} need ${Math.max(0, t3.runs + 1 - t4.runs)} from ${Math.max(0, 6 - t4.legal)} balls`
-    : hasSuperOver ? "Super over in progress"
+    : t4.any ? `Super over${soCount > 1 ? ` ${soCount}` : ""}: ${team(battingIn(soB))?.name} need ${Math.max(0, t3.runs + 1 - t4.runs)} from ${Math.max(0, 6 - t4.legal)} balls`
+    : hasSuperOver ? `Super over${soCount > 1 ? ` ${soCount}` : ""} in progress`
     : t2.any ? `${team(battingIn(2))?.name} need ${Math.max(0, t1.runs + 1 - t2.runs)} from ${Math.max(0, match.overs * 6 - t2.legal)} balls` : null
   const status = match.status === "completed" ? "RESULT" : match.status.toUpperCase()
 
@@ -117,12 +122,12 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
       <span className="mc-score"><strong>{scoreFor(id)}</strong><small>{oversFor(id)}</small></span>
     </div> })}</div>
     <p className="mc-note">{match.result_note ?? chaseInfo ?? (match.toss_winner ? `${team(match.toss_winner)?.name} won the toss · ${team(match.batting_first)?.name} bat first` : match.status === "upcoming" ? "Squads below. Scores appear here live once the match starts." : "Match in progress")}</p>
-    {hasSuperOver && t3.any && <p className="mc-super"><b>Super over</b> {team(battingIn(3))?.short_name} {t3.runs}/{t3.wkts} ({ov(t3.legal)}) · {team(battingIn(4))?.short_name} {t4.any ? `${t4.runs}/${t4.wkts} (${ov(t4.legal)})` : "yet to bat"}</p>}
+    {hasSuperOver && Array.from({ length: soCount }, (_, k) => k + 1).filter(k => totals(2 * k + 1).any).map(k => { const a = totals(2 * k + 1), b = totals(2 * k + 2); return <p className="mc-super" key={k}><b>Super over{soCount > 1 ? ` ${k}` : ""}</b> {team(battingIn(2 * k + 1))?.short_name} {a.runs}/{a.wkts} ({ov(a.legal)}) · {team(battingIn(2 * k + 2))?.short_name} {b.any ? `${b.runs}/${b.wkts} (${ov(b.legal)})` : "yet to bat"}{b.any && a.runs === b.runs && k < soCount ? " · tied" : ""}</p> })}
     {match.status === "live" && card.last && <p className="mc-now"><b>At the crease:</b> {name(card.last.striker_id)} & {name(card.last.non_striker_id)} · <b>Bowling:</b> {name(card.last.bowler_id)}</p>}
 
     <div className="admin-tabs mc-tabs">{(["Scorecard", "Squads", "Overs"] as View[]).map(v => <button key={v} className={shownView === v ? "active" : ""} onClick={() => setView(v)}>{v}</button>)}</div>
 
-    {shownView !== "Squads" && t1.any && <div className="innings-switch">{((hasSuperOver ? [1, 2, 3, 4] : [1, 2]) as Inn[]).map(i => <button key={i} disabled={!totals(i).any} className={shownInnings === i ? "active" : ""} onClick={() => setInnings(i)}>{team(battingIn(i))?.short_name ?? ""} {i > 2 ? "super over" : "innings"}</button>)}</div>}
+    {shownView !== "Squads" && t1.any && <div className="innings-switch">{[1, 2, ...Array.from({ length: soCount * 2 }, (_, k) => k + 3)].map(i => <button key={i} disabled={!totals(i).any} className={shownInnings === i ? "active" : ""} onClick={() => setInnings(i)}>{team(battingIn(i))?.short_name ?? ""} {i > 2 ? `SO${soCount > 1 ? Math.floor((i - 1) / 2) : ""}` : "innings"}</button>)}</div>}
 
     {shownView === "Squads" && <div className="mc-squads">{[match.team_a, match.team_b].map(id => <div className="admin-card" key={id}>
       <h3>{team(id)?.name}</h3>

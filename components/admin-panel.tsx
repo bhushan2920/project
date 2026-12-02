@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { CalendarPlus, Check, ChevronDown, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
 import { supabase } from "@/lib/supabase"
 import { teamColor, type Tournament } from "@/lib/tournament-data"
+import { useDialog } from "@/components/dialog"
 
 type Team = { id: string; name: string; short_name: string }
 type Player = { id: string; team_id: string; name: string; is_captain: boolean; is_vice_captain: boolean }
@@ -109,6 +110,7 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
   setBusy: (b: boolean) => void; setMessage: (m: { kind: "ok" | "error"; text: string } | null) => void
   onTournamentsChanged: () => Promise<void> | void; onSelect: (id: string) => void
 }) {
+  const dlg = useDialog()
   const [form, setForm] = useState({ name: "", season: "", status: "active", copyFrom: "" })
   const [edit, setEdit] = useState<{ id: string; name: string; season: string } | null>(null)
 
@@ -175,7 +177,7 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
               {t.id !== currentId && <button className="btn-ghost" onClick={() => onSelect(t.id)}>Open</button>}
               <button className="icon-btn" onClick={() => setEdit({ id: t.id, name: t.name, season: t.season ?? "" })} aria-label={`Edit ${t.name}`}><Pencil size={16}/></button>
               <button className="icon-btn danger" disabled={busy} aria-label={`Delete ${t.name}`} onClick={async () => {
-                if (!confirm(`Delete “${t.name}”? Only an empty tournament (no teams, no matches) can be deleted.`)) return
+                if (!(await dlg.confirm({ title: `Delete “${t.name}”?`, message: "Only an empty tournament (no teams and no matches) can be deleted. This cannot be undone.", confirmLabel: "Delete tournament", tone: "danger" }))) return
                 const ok = await run(`${t.name} deleted`, async () => {
                   const r = await supabase!.from("tournaments").delete().eq("id", t.id)
                   return r.error && /foreign key|violates/i.test(r.error.message) ? { error: { message: `${t.name} still has teams or matches. Delete those first, or set it to Completed instead.` } } : r
@@ -190,6 +192,7 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
 
 /* ---------------- Teams & players ---------------- */
 function TeamsSection({ teams, players, busy, run, tournamentId }: { teams: Team[]; players: Player[]; busy: boolean; run: RunFn; tournamentId: string | null }) {
+  const dlg = useDialog()
   const [name, setName] = useState("")
   const [short, setShort] = useState("")
   const [open, setOpen] = useState<string | null>(null)
@@ -238,7 +241,7 @@ function TeamsSection({ teams, players, busy, run, tournamentId }: { teams: Team
                   <ChevronDown size={18} className={isOpen ? "rot" : ""}/>
                 </button>
                 <button className="icon-btn" onClick={() => setEditTeam({ id: t.id, name: t.name, short: t.short_name })} aria-label={`Edit ${t.name}`}><Pencil size={16}/></button>
-                <button className="icon-btn danger" disabled={busy} onClick={() => confirm(`Delete ${t.name} and all its players? Teams that have matches cannot be deleted.`) && run(`${t.name} deleted`, () => supabase!.from("teams").delete().eq("id", t.id))} aria-label={`Delete ${t.name}`}><Trash2 size={16}/></button>
+                <button className="icon-btn danger" disabled={busy} onClick={async () => { if (await dlg.confirm({ title: `Delete ${t.name}?`, message: "The team and all its players are removed. Teams that already have matches cannot be deleted.", confirmLabel: "Delete team", tone: "danger" })) run(`${t.name} deleted`, () => supabase!.from("teams").delete().eq("id", t.id)) }} aria-label={`Delete ${t.name}`}><Trash2 size={16}/></button>
               </div>}
 
           {isOpen && <div className="squad">
@@ -256,7 +259,7 @@ function TeamsSection({ teams, players, busy, run, tournamentId }: { teams: Team
                       <option value="none">Player</option><option value="captain">Captain</option><option value="vice">Vice-captain</option>
                     </select>
                     <button className="icon-btn" onClick={() => setEditPlayer({ id: p.id, name: p.name })} aria-label={`Rename ${p.name}`}><Pencil size={15}/></button>
-                    <button className="icon-btn danger" disabled={busy} onClick={() => confirm(`Remove ${p.name}? Players who have batted or bowled cannot be removed.`) && run(`${p.name} removed`, () => supabase!.from("players").delete().eq("id", p.id))} aria-label={`Remove ${p.name}`}><Trash2 size={15}/></button>
+                    <button className="icon-btn danger" disabled={busy} onClick={async () => { if (await dlg.confirm({ title: `Remove ${p.name}?`, message: "Players who have already batted, bowled or fielded in a match cannot be removed.", confirmLabel: "Remove player", tone: "danger" })) run(`${p.name} removed`, () => supabase!.from("players").delete().eq("id", p.id)) }} aria-label={`Remove ${p.name}`}><Trash2 size={15}/></button>
                   </>}
             </div>)}
             <form className="inline-edit add-player" onSubmit={async e => { e.preventDefault(); if (await run(`${newPlayer.trim()} added to ${t.name}`, () => supabase!.from("players").insert({ team_id: t.id, name: newPlayer.trim() }))) setNewPlayer("") }}>
@@ -275,6 +278,7 @@ type MatchForm = { id?: string; umpire: string; team_a: string; team_b: string; 
 const emptyMatch = (): MatchForm => ({ umpire: "", team_a: "", team_b: "", when: "", overs: 16, max_overs_per_bowler: 4, stage: "league", status: "upcoming", toss_winner: "", batting_first: "", winner_team_id: "", result_note: "", referees: [] })
 
 function MatchesSection({ tournamentId, teams, matches, referees, assignments, teamName, busy, run }: { tournamentId: string | null; teams: Team[]; matches: Match[]; referees: Profile[]; assignments: { match_id: string; referee_id: string }[]; teamName: (id: string | null) => string; busy: boolean; run: RunFn }) {
+  const dlg = useDialog()
   const [form, setForm] = useState<MatchForm | null>(null)
   const set = <K extends keyof MatchForm>(k: K, v: MatchForm[K]) => setForm(f => f ? { ...f, [k]: v } : f)
   const matchTeams = useMemo(() => teams.filter(t => form && (t.id === form.team_a || t.id === form.team_b)), [teams, form])
@@ -351,7 +355,7 @@ function MatchesSection({ tournamentId, teams, matches, referees, assignments, t
           </div>
           <div className="row-actions">
             <button className="icon-btn" onClick={() => { edit(m); window.scrollTo({ top: 0, behavior: "smooth" }) }} aria-label="Edit match"><Pencil size={16}/></button>
-            <button className="icon-btn danger" disabled={busy} onClick={() => confirm(`Delete ${teamName(m.team_a)} vs ${teamName(m.team_b)}? All its scoring is deleted too.`) && run("Match deleted", () => supabase!.from("matches").delete().eq("id", m.id))} aria-label="Delete match"><Trash2 size={16}/></button>
+            <button className="icon-btn danger" disabled={busy} onClick={async () => { if (await dlg.confirm({ title: `Delete ${teamName(m.team_a)} vs ${teamName(m.team_b)}?`, message: "The match and every ball scored in it are deleted, and the points table is recalculated. This cannot be undone.", confirmLabel: "Delete match", tone: "danger" })) run("Match deleted", () => supabase!.from("matches").delete().eq("id", m.id)) }} aria-label="Delete match"><Trash2 size={16}/></button>
           </div>
         </section>
       })}
@@ -361,6 +365,7 @@ function MatchesSection({ tournamentId, teams, matches, referees, assignments, t
 
 /* ---------------- Users ---------------- */
 function UsersSection({ profiles, busy, run }: { profiles: Profile[]; busy: boolean; run: RunFn }) {
+  const dlg = useDialog()
   const [users, setUsers] = useState<UserRow[] | null>(null)
   const [serverError, setServerError] = useState<string | null>(null)
   const [form, setForm] = useState({ name: "", email: "", password: "", role: "referee" })
@@ -413,23 +418,23 @@ function UsersSection({ profiles, busy, run }: { profiles: Profile[]; busy: bool
       {rows.map(u => <section className="admin-card user-item" key={u.id}>
         <span className="avatar">{(u.name ?? u.email ?? "?").split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(s => s[0]!.toUpperCase()).join("")}</span>
         <span className="grow"><b>{u.name ?? "No profile"}{u.id === me && <em className="tag">You</em>}</b><small className="muted">{u.email ?? "Email hidden"}</small></span>
-        <select aria-label="Role" value={u.role ?? ""} disabled={busy || u.id === me} onChange={e => {
+        <select aria-label="Role" value={u.role ?? ""} disabled={busy || u.id === me} onChange={async e => {
           const role = e.target.value
           if (!role) return
           if (u.role) { run(`${u.name ?? u.email} is now ${role}`, () => supabase!.from("profiles").update({ role }).eq("id", u.id)); return }
           // First role for a dashboard-created login: ask for the name shown in the app.
           const suggested = u.name ?? (u.email ?? "").split("@")[0].replace(/[._-]+/g, " ").replace(/\b\w/g, c => c.toUpperCase())
-          const name = prompt(`Display name for ${u.email ?? "this user"}:`, suggested)?.trim()
+          const name = await dlg.prompt({ title: `Give ${u.email ?? "this user"} a role`, message: `They will become ${role === "admin" ? "an admin" : "a referee"}. Enter the name shown in the app.`, label: "Display name", defaultValue: suggested, maxLength: 60, confirmLabel: `Make ${role}` })
           if (!name) return
           run(`${name} is now ${role}`, () => supabase!.from("profiles").insert({ id: u.id, name, role }))
         }}>
           {!u.role && <option value="">No role</option>}<option value="referee">Referee</option><option value="admin">Admin</option>
         </select>
-        {!serverError && <button className="icon-btn" disabled={busy} aria-label="Reset password" title="Reset password" onClick={() => {
-          const pw = prompt(`New password for ${u.name ?? u.email} (min 6 characters):`)
+        {!serverError && <button className="icon-btn" disabled={busy} aria-label="Reset password" title="Reset password" onClick={async () => {
+          const pw = await dlg.prompt({ title: `Reset password for ${u.name ?? u.email}`, message: "They will use this new password the next time they sign in. Share it with them privately.", label: "New password", inputType: "password", minLength: 6, confirmLabel: "Set password" })
           if (pw) call("Password changed", () => api("PATCH", { id: u.id, password: pw }))
         }}><KeyRound size={16}/></button>}
-        {!serverError && u.id !== me && <button className="icon-btn danger" disabled={busy} aria-label="Delete user" onClick={() => confirm(`Delete the login for ${u.name ?? u.email}? They will no longer be able to sign in.`) && call("User deleted", () => api("DELETE", undefined, `?id=${u.id}`))}><Trash2 size={16}/></button>}
+        {!serverError && u.id !== me && <button className="icon-btn danger" disabled={busy} aria-label="Delete user" onClick={async () => { if (await dlg.confirm({ title: `Delete the login for ${u.name ?? u.email}?`, message: "They will no longer be able to sign in. Matches they scored are kept.", confirmLabel: "Delete login", tone: "danger" })) call("User deleted", () => api("DELETE", undefined, `?id=${u.id}`)) }}><Trash2 size={16}/></button>}
       </section>)}
       {rows.length === 0 && <p className="muted"><Users size={14}/> No users yet.</p>}
     </div>
