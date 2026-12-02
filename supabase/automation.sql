@@ -2,7 +2,7 @@
 -- 1) Matches go LIVE automatically at their scheduled time (pg_cron, every minute).
 -- 2) A match is COMPLETED automatically when the 2nd innings ends (target reached, overs done, or all out),
 --    with winner + result note. Deleting a ball that "un-ends" the match reopens it.
--- 3) Ties: the match is marked "Match tied"; the admin chooses
+-- 3) Ties: the match is marked "Match tied"; the admin or the match's referee chooses
 --      * shared points  -> tie_resolution = 'shared'     (1 point each)
 --      * super over     -> tie_resolution = 'super_over' (innings 3 and 4: 1 over, 2 wickets each;
 --                          the team that batted second bats first). Winner gets 2 points, loser 0.
@@ -52,6 +52,7 @@ declare
   rp int; lp int; wp int; quota_p int; all_out_p int;
   is_legal boolean := new.extra_type not in ('wide','noball');
   prev_bowler uuid;
+  bowler_max int; bowler_used int;
 begin
   select * into m from public.matches where id = new.match_id;
   if m.status <> 'live' then raise exception 'Match is not live. Start the match first.'; end if;
@@ -99,9 +100,11 @@ begin
   end if;
 
   -- bowler limits (super over: one over)
-  if is_legal and (select count(*) from public.balls where match_id = new.match_id and innings = new.innings
-                   and bowler_id = new.bowler_id and extra_type not in ('wide','noball'))
-                  >= case when new.innings > 2 then 6 else m.max_overs_per_bowler * 6 end then
+  -- (kept in a variable: a CASE ... THEN inside an IF condition confuses the PL/pgSQL parser)
+  bowler_max := case when new.innings > 2 then 6 else m.max_overs_per_bowler * 6 end;
+  select count(*) into bowler_used from public.balls where match_id = new.match_id and innings = new.innings
+    and bowler_id = new.bowler_id and extra_type not in ('wide','noball');
+  if is_legal and bowler_used >= bowler_max then
     raise exception 'This bowler has already bowled the maximum overs.';
   end if;
   if legal_now > 0 and legal_now % 6 = 0 then
@@ -217,7 +220,7 @@ begin
       v_winner := m.batting_first;
       v_note := (select name from public.teams where id = m.batting_first) || ' won by ' || (r1 - r2) || case when r1 - r2 = 1 then ' run' else ' runs' end;
     else
-      v_winner := null; v_note := 'Match tied — admin to choose: share points or super over';
+      v_winner := null; v_note := 'Match tied — share points or play a super over';
     end if;
     update public.matches set status = 'completed', winner_team_id = v_winner, result_note = v_note where id = p_match_id;
   elsif not done and m.status = 'completed' and n2 > 0 then
@@ -239,15 +242,17 @@ drop trigger if exists balls_auto_result on public.balls;
 create trigger balls_auto_result after insert or delete on public.balls
 for each row execute function public.balls_after_change();
 
--- ---------- admin: settle a tie ----------
+-- ---------- settle a tie (admin, or a referee assigned to this match) ----------
 create or replace function public.resolve_tie(p_match_id uuid, p_choice text)
 returns void language plpgsql security definer set search_path = ''
 as $$
 declare m public.matches%rowtype;
 begin
-  if not public.is_admin() then raise exception 'Only an admin can settle a tie'; end if;
   select * into m from public.matches where id = p_match_id;
   if not found then raise exception 'Match not found'; end if;
+  if not (public.is_admin() or exists (select 1 from public.match_referees where match_id = p_match_id and referee_id = (select auth.uid()))) then
+    raise exception 'Only an admin or this match''s referee can settle the tie';
+  end if;
   if p_choice = 'shared' then
     if m.status <> 'completed' or m.winner_team_id is not null then raise exception 'Only a completed, tied match can share points'; end if;
     update public.matches set tie_resolution = case when m.tie_resolution = 'super_over' then 'super_over' else 'shared' end,

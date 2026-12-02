@@ -81,7 +81,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
 
   const loadMatches = useCallback(async () => {
     if (!supabase) return
-    const statuses = isAdmin ? ["upcoming", "live", "completed"] : ["live"]
+    const statuses = isAdmin ? ["upcoming", "live", "completed"] : ["live", "completed"]
     // Newer columns exist only after supabase/automation.sql has been run; fall back if not.
     let mq: { data: unknown[] | null; error: { message: string } | null } = await supabase.from("matches").select(`${MATCH_COLS},umpire,tie_resolution`).in("status", statuses).order("scheduled_at")
     if (mq.error && /umpire|tie_resolution/.test(mq.error.message)) { setSchemaOld(true); mq = await supabase.from("matches").select(MATCH_COLS).in("status", statuses).order("scheduled_at") }
@@ -285,8 +285,8 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
       : <div className="admin-list">{matches.map(m => m.status === "completed" ? <div key={m.id} className="admin-card tie-card">
           <span className="status result">TIED</span>
           <b>{teamName(m.team_a)} <span>vs</span> {teamName(m.team_b)}</b>
-          <small className="muted">Scores are level. {isAdmin ? "Choose how to settle it:" : "Waiting for the admin to settle it."}</small>
-          {isAdmin && <div className="tie-actions">
+          <small className="muted">Scores are level. Choose how to settle it:</small>
+          {<div className="tie-actions">
             <button className="btn-ghost" disabled={busy} onClick={() => resolveTie(m, "shared")}>Share points (1–1)</button>
             <button className="btn-primary" disabled={busy} onClick={() => resolveTie(m, "super_over")}>Play super over</button>
           </div>}
@@ -344,8 +344,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
       {innings === 1 || innings === 3
         ? <><p className="muted">{teamName(fieldingTeam)} need {cur.runs + 1} to win{innings === 3 ? " the super over" : ""}.</p><button className="btn-primary" onClick={() => { const n = (innings + 1) as Inn; setInnings(n); restoreFrom(balls, n) }}>{innings === 1 ? "Start 2nd innings" : "Start 2nd super over"}</button></>
         : innings === 2 && mainTied && !superOver
-          ? (isAdmin ? <div className="tie-actions"><button className="btn-ghost" disabled={busy} onClick={() => resolveTie(match, "shared")}>Share points (1–1)</button><button className="btn-primary" disabled={busy} onClick={() => resolveTie(match, "super_over")}>Play super over</button></div>
-            : <p className="muted">Scores are level. The admin will choose: share points or a super over.</p>)
+          ? <div className="tie-actions"><button className="btn-ghost" disabled={busy} onClick={() => resolveTie(match, "shared")}>Share points (1–1)</button><button className="btn-primary" disabled={busy} onClick={() => resolveTie(match, "super_over")}>Play super over</button></div>
         : isAdmin ? <button className="btn-primary" disabled={busy} onClick={finishMatch}><Trophy size={15}/> Finish match & save result</button>
           : <p className="muted">The result is saved automatically. Ask an admin if it needs changing.</p>}
       <p className="muted">Made a mistake? Delete the wrong ball below and it reopens.</p>
