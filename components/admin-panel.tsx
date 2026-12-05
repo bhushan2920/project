@@ -1,6 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import Select from "@/components/ui-select"
+import ActivityLog from "@/components/activity-log"
 import { CalendarPlus, Check, ChevronDown, Eye, EyeOff, Star, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
 import { supabase } from "@/lib/supabase"
 import { teamColor, type Tournament } from "@/lib/tournament-data"
@@ -16,7 +18,7 @@ type Match = {
 }
 type Profile = { id: string; name: string; role: "admin" | "referee" }
 type UserRow = { id: string; email: string | null; name: string | null; role: string | null }
-type Section = "Tournaments" | "Teams" | "Matches" | "Users"
+type Section = "Tournaments" | "Teams" | "Matches" | "Users" | "Log"
 
 const STAGES = [["league", "League"], ["semi", "Semi-final"], ["final", "Final"]] as const
 const STATUSES = [["upcoming", "Upcoming"], ["live", "Live"], ["completed", "Completed"]] as const
@@ -94,14 +96,15 @@ export default function AdminPanel({ onChanged, tournamentId, tournaments, onTou
 
   return <div className="admin">
     {(section === "Teams" || section === "Matches") && <div className="admin-scope"><Trophy size={15}/><span>{current ? <>Managing <b>{current.name}</b>{current.season ? ` · ${current.season}` : ""}. Switch tournament in the sidebar.</> : tournaments.length ? "Choose a tournament in the sidebar." : "Create a tournament first (Tournaments tab)."}</span></div>}
-    <div className="admin-tabs four" role="tablist">
-      {(["Tournaments", "Teams", "Matches", "Users"] as Section[]).map(s => <button key={s} role="tab" aria-selected={section === s} className={section === s ? "active" : ""} onClick={() => { setSection(s); setMessage(null) }}>{s}</button>)}
+    <div className="admin-tabs five" role="tablist">
+      {(["Tournaments", "Teams", "Matches", "Users", "Log"] as Section[]).map(s => <button key={s} role="tab" aria-selected={section === s} className={section === s ? "active" : ""} onClick={() => { setSection(s); setMessage(null) }}>{s}</button>)}
     </div>
     {message && <div className={`admin-msg ${message.kind}`}><span>{message.text}</span><button onClick={() => setMessage(null)} aria-label="Dismiss"><X size={14}/></button></div>}
     {section === "Tournaments" && <TournamentsSection tournaments={tournaments} currentId={tournamentId} busy={busy} run={run} setBusy={setBusy} setMessage={setMessage} onTournamentsChanged={onTournamentsChanged} onSelect={onSelectTournament}/>}
     {section === "Teams" && <TeamsSection teams={teams} players={players} busy={busy || (tournaments.length > 0 && !tournamentId)} run={run} tournamentId={tournamentId}/>}
     {section === "Matches" && <MatchesSection tournamentId={tournamentId} teams={teams} matches={matches} referees={referees} assignments={assignments} teamName={teamName} busy={busy} run={run}/>}
     {section === "Users" && <UsersSection profiles={profiles} busy={busy} run={run}/>}
+    {section === "Log" && <ActivityLog tournaments={tournaments} currentTournamentId={tournamentId}/>}
   </div>
 }
 
@@ -182,10 +185,10 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
       <h3><Eye size={16}/> What everyone sees</h3>
       <p className="muted">Choose the tournament the live site opens with for viewers. Hidden tournaments are only visible to admins.</p>
       <label>Opens first for viewers
-        <select value={featured?.id ?? ""} disabled={busy || tournaments.length === 0} onChange={e => setDefault(e.target.value || null)}>
+        <Select value={featured?.id ?? ""} disabled={busy || tournaments.length === 0} onChange={e => setDefault(e.target.value || null)}>
           <option value="">Automatic (the active tournament)</option>
           {tournaments.map(t => <option key={t.id} value={t.id}>{t.name}{t.season ? ` (${t.season})` : ""}{t.is_public === false ? " · hidden" : ""}</option>)}
-        </select>
+        </Select>
       </label>
       <small className="muted">{tournaments.length - hiddenCount} visible · {hiddenCount} hidden. Viewers who already picked a tournament on their device keep their choice.</small>
     </section>
@@ -195,9 +198,9 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
       <div className="form-grid">
         <label className="span-2">Tournament name<input required maxLength={80} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="e.g. BPHT Premier League 2026"/></label>
         <label>Season <span className="optional">(optional)</span><input maxLength={20} value={form.season} onChange={e => setForm({ ...form, season: e.target.value })} placeholder="2026"/></label>
-        <label>Status<select value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+        <label>Status<Select value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></label>
         <label className="span-2">Logo image URL <span className="optional">(optional)</span><span className="logo-input">{form.logo.trim() && validLogo(form.logo) && <img src={form.logo.trim()} alt="Logo preview"/>}<input type="url" value={form.logo} onChange={e => setForm({ ...form, logo: e.target.value })} placeholder="https://…/logo.png"/></span></label>
-        <label className="span-3">Copy teams & players from <span className="optional">(optional)</span><select value={form.copyFrom} onChange={e => setForm({ ...form, copyFrom: e.target.value })}><option value="">Start empty</option>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+        <label className="span-3">Copy teams & players from <span className="optional">(optional)</span><Select value={form.copyFrom} onChange={e => setForm({ ...form, copyFrom: e.target.value })}><option value="">Start empty</option>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></label>
         <label className="span-3 check-row"><input type="checkbox" checked={form.hidden} onChange={e => setForm({ ...form, hidden: e.target.checked })}/> Keep hidden from viewers until it is ready <span className="optional">(admins only)</span></label>
       </div>
       <button className="btn-primary" disabled={busy}>Create tournament</button>
@@ -217,7 +220,7 @@ function TournamentsSection({ tournaments, currentId, busy, run, setBusy, setMes
           : <>
               {t.logo_url ? <img className="t-logo" src={t.logo_url} alt=""/> : <span className="t-logo t-logo-empty"><Trophy size={16}/></span>}
               <span className="grow"><b>{t.name}{t.id === currentId && <em className="tag">Selected</em>}{t.is_featured && <em className="tag tag-default">Default</em>}{t.is_public === false && <em className="tag tag-hidden">Hidden</em>}</b><small className="muted">{t.season ? `Season ${t.season} · ` : ""}created {new Date(t.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</small></span>
-              <select aria-label="Status" value={t.status} disabled={busy} onChange={async e => { if (await run(`${t.name} is now ${e.target.value}`, () => supabase!.from("tournaments").update({ status: e.target.value }).eq("id", t.id))) await refresh() }}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <Select aria-label="Status" value={t.status} disabled={busy} onChange={async e => { if (await run(`${t.name} is now ${e.target.value}`, () => supabase!.from("tournaments").update({ status: e.target.value }).eq("id", t.id))) await refresh() }}>{T_STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
               <button className={`icon-btn ${t.is_featured ? "on" : ""}`} disabled={busy} onClick={() => setDefault(t.is_featured ? null : t.id)}
                 aria-label={t.is_featured ? `Stop opening ${t.name} first` : `Open ${t.name} first for viewers`} title={t.is_featured ? "Default for viewers (tap to clear)" : "Make default for viewers"}><Star size={16} fill={t.is_featured ? "currentColor" : "none"}/></button>
               <button className="icon-btn" disabled={busy} onClick={() => setVisible(t, t.is_public === false)}
@@ -303,9 +306,9 @@ function TeamsSection({ teams, players, busy, run, tournamentId }: { teams: Team
                   </form>
                 : <>
                     <span className="grow player-name">{p.name}{p.is_captain && <em className="tag">C</em>}{p.is_vice_captain && <em className="tag vc">VC</em>}</span>
-                    <select aria-label={`Role of ${p.name}`} value={p.is_captain ? "captain" : p.is_vice_captain ? "vice" : "none"} disabled={busy} onChange={e => setRole(p, e.target.value as "captain" | "vice" | "none")}>
+                    <Select aria-label={`Role of ${p.name}`} value={p.is_captain ? "captain" : p.is_vice_captain ? "vice" : "none"} disabled={busy} onChange={e => setRole(p, e.target.value as "captain" | "vice" | "none")}>
                       <option value="none">Player</option><option value="captain">Captain</option><option value="vice">Vice-captain</option>
-                    </select>
+                    </Select>
                     <button className="icon-btn" onClick={() => setEditPlayer({ id: p.id, name: p.name })} aria-label={`Rename ${p.name}`}><Pencil size={15}/></button>
                     <button className="icon-btn danger" disabled={busy} onClick={async () => { if (await dlg.confirm({ title: `Remove ${p.name}?`, message: "Players who have already batted, bowled or fielded in a match cannot be removed.", confirmLabel: "Remove player", tone: "danger" })) run(`${p.name} removed`, () => supabase!.from("players").delete().eq("id", p.id)) }} aria-label={`Remove ${p.name}`}><Trash2 size={15}/></button>
                   </>}
@@ -373,10 +376,10 @@ function MatchesSection({ tournamentId, teams, matches, referees, assignments, t
     {form && <form className="admin-card admin-form" onSubmit={save}>
       <h3><CalendarPlus size={16}/> {form.id ? "Edit match" : "Schedule a match"}</h3>
       <div className="form-grid">
-        <label>Team A<select required value={form.team_a} onChange={e => set("team_a", e.target.value)}><option value="">Select team</option>{teams.map(t => <option key={t.id} value={t.id} disabled={t.id === form.team_b}>{t.name}</option>)}</select></label>
-        <label>Team B<select required value={form.team_b} onChange={e => set("team_b", e.target.value)}><option value="">Select team</option>{teams.map(t => <option key={t.id} value={t.id} disabled={t.id === form.team_a}>{t.name}</option>)}</select></label>
+        <label>Team A<Select required value={form.team_a} onChange={e => set("team_a", e.target.value)}><option value="">Select team</option>{teams.map(t => <option key={t.id} value={t.id} disabled={t.id === form.team_b}>{t.name}</option>)}</Select></label>
+        <label>Team B<Select required value={form.team_b} onChange={e => set("team_b", e.target.value)}><option value="">Select team</option>{teams.map(t => <option key={t.id} value={t.id} disabled={t.id === form.team_a}>{t.name}</option>)}</Select></label>
         <label>Date & time<input required type="datetime-local" value={form.when} onChange={e => set("when", e.target.value)}/></label>
-        <label>Stage<select value={form.stage} onChange={e => set("stage", e.target.value as Match["stage"])}>{STAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+        <label>Stage<Select value={form.stage} onChange={e => set("stage", e.target.value as Match["stage"])}>{STAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></label>
         <label>Overs per side<input required type="number" min={1} max={50} value={form.overs} onChange={e => set("overs", Number(e.target.value))}/></label>
         <label>Max overs per bowler<input required type="number" min={1} max={form.overs || 50} value={form.max_overs_per_bowler} onChange={e => set("max_overs_per_bowler", Number(e.target.value))}/></label>
         <label className="span-2">Umpire <span className="optional">(optional)</span><input value={form.umpire} maxLength={120} onChange={e => set("umpire", e.target.value)} placeholder="e.g. Rahul Patil, Sameer K"/></label>
@@ -388,10 +391,10 @@ function MatchesSection({ tournamentId, teams, matches, referees, assignments, t
       </fieldset>
 
       {form.id && <fieldset><legend>Match day</legend><div className="form-grid">
-        <label>Status<select value={form.status} onChange={e => set("status", e.target.value as Match["status"])}>{STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
-        <label>Toss won by<select value={form.toss_winner} onChange={e => set("toss_winner", e.target.value)}><option value="">Not yet</option>{matchTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
-        <label>Batting first<select value={form.batting_first} onChange={e => set("batting_first", e.target.value)}><option value="">Not yet</option>{matchTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
-        {form.status === "completed" && <label>Winner<select value={form.winner_team_id} onChange={e => set("winner_team_id", e.target.value)}><option value="">Tie / no result (1 point each)</option>{matchTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>}
+        <label>Status<Select value={form.status} onChange={e => set("status", e.target.value as Match["status"])}>{STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></label>
+        <label>Toss won by<Select value={form.toss_winner} onChange={e => set("toss_winner", e.target.value)}><option value="">Not yet</option>{matchTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></label>
+        <label>Batting first<Select value={form.batting_first} onChange={e => set("batting_first", e.target.value)}><option value="">Not yet</option>{matchTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></label>
+        {form.status === "completed" && <label>Winner<Select value={form.winner_team_id} onChange={e => set("winner_team_id", e.target.value)}><option value="">Tie / no result (1 point each)</option>{matchTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></label>}
         <label className="span-2">Result note<input value={form.result_note} onChange={e => set("result_note", e.target.value)} placeholder="e.g. Sales won by 17 runs"/></label>
       </div>{form.status === "live" && !form.batting_first && <p className="muted warn">Set “Batting first” before going live so scores are credited to the right team.</p>}</fieldset>}
 
@@ -466,7 +469,7 @@ function UsersSection({ profiles, busy, run }: { profiles: Profile[]; busy: bool
       <h3><UserPlus size={16}/> Add user</h3>
       <div className="form-grid">
         <label>Name<input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="Full name"/></label>
-        <label>Role<select value={form.role} onChange={e => setForm({ ...form, role: e.target.value })}><option value="referee">Referee — scores assigned matches</option><option value="admin">Admin — full control</option></select></label>
+        <label>Role<Select value={form.role} onChange={e => setForm({ ...form, role: e.target.value })}><option value="referee">Referee — scores assigned matches</option><option value="admin">Admin — full control</option></Select></label>
         <label>Email<input required type="email" autoComplete="off" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} placeholder="name@company.com"/></label>
         <label>Password<input required type="text" minLength={6} autoComplete="new-password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} placeholder="At least 6 characters"/></label>
       </div>
@@ -477,7 +480,7 @@ function UsersSection({ profiles, busy, run }: { profiles: Profile[]; busy: bool
       {rows.map(u => <section className="admin-card user-item" key={u.id}>
         <span className="avatar">{(u.name ?? u.email ?? "?").split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(s => s[0]!.toUpperCase()).join("")}</span>
         <span className="grow"><b>{u.name ?? "No profile"}{u.id === me && <em className="tag">You</em>}</b><small className="muted">{u.email ?? "Email hidden"}</small></span>
-        <select aria-label="Role" value={u.role ?? ""} disabled={busy || u.id === me} onChange={async e => {
+        <Select aria-label="Role" value={u.role ?? ""} disabled={busy || u.id === me} onChange={async e => {
           const role = e.target.value
           if (!role) return
           if (u.role) { run(`${u.name ?? u.email} is now ${role}`, () => supabase!.from("profiles").update({ role }).eq("id", u.id)); return }
@@ -488,7 +491,7 @@ function UsersSection({ profiles, busy, run }: { profiles: Profile[]; busy: bool
           run(`${name} is now ${role}`, () => supabase!.from("profiles").insert({ id: u.id, name, role }))
         }}>
           {!u.role && <option value="">No role</option>}<option value="referee">Referee</option><option value="admin">Admin</option>
-        </select>
+        </Select>
         {!serverError && <button className="icon-btn" disabled={busy} aria-label="Reset password" title="Reset password" onClick={async () => {
           const pw = await dlg.prompt({ title: `Reset password for ${u.name ?? u.email}`, message: "They will use this new password the next time they sign in. Share it with them privately.", label: "New password", inputType: "password", minLength: 6, confirmLabel: "Set password" })
           if (pw) call("Password changed", () => api("PATCH", { id: u.id, password: pw }))

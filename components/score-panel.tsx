@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
+import Select from "@/components/ui-select"
 import { ArrowLeftRight, Flag, ListOrdered, Play, RotateCcw, Trash2, Trophy, X } from "lucide-react"
 import MatchCentre from "@/components/match-centre"
 import { supabase } from "@/lib/supabase"
@@ -399,8 +400,8 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     <div className="admin-card admin-form">
       <h3><Play size={16}/> Start match</h3>
       <div className="form-grid">
-        <label>Toss won by<select value={toss.toss_winner} onChange={e => setToss({ ...toss, toss_winner: e.target.value })}><option value="">Select</option>{[match.team_a, match.team_b].map(id => <option key={id} value={id}>{teamName(id)}</option>)}</select></label>
-        <label>Batting first<select value={toss.batting_first} onChange={e => setToss({ ...toss, batting_first: e.target.value })}><option value="">Select</option>{[match.team_a, match.team_b].map(id => <option key={id} value={id}>{teamName(id)}</option>)}</select></label>
+        <label>Toss won by<Select value={toss.toss_winner} onChange={e => setToss({ ...toss, toss_winner: e.target.value })}><option value="">Select</option>{[match.team_a, match.team_b].map(id => <option key={id} value={id}>{teamName(id)}</option>)}</Select></label>
+        <label>Batting first<Select value={toss.batting_first} onChange={e => setToss({ ...toss, batting_first: e.target.value })}><option value="">Select</option>{[match.team_a, match.team_b].map(id => <option key={id} value={id}>{teamName(id)}</option>)}</Select></label>
       </div>
       <button className="btn-primary" disabled={busy} onClick={startMatch}><Play size={15}/> {match.status === "live" ? "Save and continue" : "Start match (go live)"}</button>
     </div>
@@ -455,22 +456,22 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     </div> : <>
       <div className="admin-card players-pick">
         {(!striker || !nonStriker) && cur.legal + inningsBalls.length > 0 && <p className="hint full">{cur.wickets > 0 && inningsBalls[inningsBalls.length - 1]?.wicket_type ? "Wicket! Choose the new batter." : "Choose both batters."}</p>}
-        <label>On strike<select value={striker} onChange={e => setStriker(e.target.value)}><option value="">Select batter</option>{availableBatters.map(p => <option key={p.id} value={p.id} disabled={p.id === nonStriker}>{p.name}</option>)}</select></label>
+        <label>On strike<Select value={striker} onChange={e => setStriker(e.target.value)}><option value="">Select batter</option>{availableBatters.map(p => <option key={p.id} value={p.id} disabled={p.id === nonStriker}>{p.name}</option>)}</Select></label>
         <button className="icon-btn swap" aria-label="Swap strike" title="Swap strike" onClick={() => { setStriker(nonStriker); setNonStriker(striker) }}><ArrowLeftRight size={16}/></button>
-        <label>Non-striker<select value={nonStriker} onChange={e => setNonStriker(e.target.value)}><option value="">Select batter</option>{availableBatters.map(p => <option key={p.id} value={p.id} disabled={p.id === striker}>{p.name}</option>)}</select></label>
-        <label className="full">Bowler{cur.legal % 6 === 0 && cur.legal > 0 && !bowler && <em className="hint"> — new over, pick bowler</em>}<select value={bowler} onChange={e => setBowler(e.target.value)}><option value="">Select bowler</option>{fieldingSquad.map(p => { const used = bowlerLegal(p.id); const full = used >= bowlerMax; return <option key={p.id} value={p.id} disabled={full || p.id === previousOverBowler}>{p.name} · {overs(used)} ov{full ? " (max)" : p.id === previousOverBowler ? " (bowled last over)" : ""}</option> })}</select></label>
+        <label>Non-striker<Select value={nonStriker} onChange={e => setNonStriker(e.target.value)}><option value="">Select batter</option>{availableBatters.map(p => <option key={p.id} value={p.id} disabled={p.id === striker}>{p.name}</option>)}</Select></label>
+        <label className="full">Bowler{cur.legal % 6 === 0 && cur.legal > 0 && !bowler && <em className="hint"> — new over, pick bowler</em>}<Select value={bowler} onChange={e => setBowler(e.target.value)}><option value="">Select bowler</option>{fieldingSquad.map(p => { const used = bowlerLegal(p.id); const full = used >= bowlerMax; return <option key={p.id} value={p.id} disabled={full || p.id === previousOverBowler}>{p.name} · {overs(used)} ov{full ? " (max)" : p.id === previousOverBowler ? " (bowled last over)" : ""}</option> })}</Select></label>
         {!retire
           ? <button className="btn-ghost retire-btn full" disabled={busy || (!striker && !nonStriker)} onClick={() => setRetire({ who: striker || nonStriker, kind: "hurt" })}>Retire batter (hurt / out) — not a ball</button>
           : <div className="retire-panel full">
               <b>Retire a batter</b>
               <div className="chip-row">
-                <button className={`chip ${retire.kind === "hurt" ? "on" : ""}`} onClick={() => setRetire({ ...retire, kind: "hurt" })}>Retired hurt</button>
-                <button className={`chip wicket ${retire.kind === "out" ? "on" : ""}`} onClick={() => setRetire({ ...retire, kind: "out" })}>Retired out</button>
+                <button role="radio" aria-checked={retire.kind === "hurt"} className={`chip ${retire.kind === "hurt" ? "on" : ""}`} onClick={() => setRetire({ ...retire, kind: "hurt" })}>Retired hurt</button>
+                <button role="radio" aria-checked={retire.kind === "out"} className={`chip wicket ${retire.kind === "out" ? "on" : ""}`} onClick={() => setRetire({ ...retire, kind: "out" })}>Retired out</button>
               </div>
-              <label>Batter<select value={retire.who} onChange={e => setRetire({ ...retire, who: e.target.value })}>
+              <label>Batter<Select value={retire.who} onChange={e => setRetire({ ...retire, who: e.target.value })}>
                 <option value="">Select batter</option>
                 {[striker, nonStriker].filter(Boolean).map(id => <option key={id} value={id}>{players.find(p => p.id === id)?.name}{id === striker ? " (striker)" : " (non-striker)"}</option>)}
-              </select></label>
+              </Select></label>
               <small className="muted">{retire.kind === "hurt" ? "Not out and not a ball. The batter leaves and can bat again later in this innings." : "Counts as a wicket but NOT as a ball. No runs, and the over does not change."}</small>
               <div className="tie-actions"><button className="btn-ghost" onClick={() => setRetire(null)}>Cancel</button><button className="btn-primary" disabled={busy || !retire.who} onClick={confirmRetire}>Confirm {retire.kind === "hurt" ? "retired hurt" : "retired out"}</button></div>
             </div>}
@@ -481,9 +482,9 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
           <button className={`chip wicket ${wicket ? "on" : ""}`} aria-pressed={!!wicket} onClick={() => { setWicket(wicket ? null : WICKETS_FOR[extra][0]); setOutId(wicket ? "" : striker) }}>Wicket</button>
         </div>
         {wicket && <div className="form-grid wicket-grid">
-          <label>How out<select value={wicket} onChange={e => { const w = e.target.value as WicketType; setWicket(w); if (STRIKER_ONLY.includes(w)) setOutId(striker) }}>{WICKETS.filter(([v]) => WICKETS_FOR[extra].includes(v)).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
-          <label>Batter out<select value={outId} onChange={e => setOutId(e.target.value)}><option value="">Select</option>{[striker, nonStriker].filter(Boolean).map(id => <option key={id} value={id} disabled={STRIKER_ONLY.includes(wicket) && id !== striker}>{players.find(p => p.id === id)?.name}{id === striker ? " (striker)" : " (non-striker)"}</option>)}</select></label>
-          {needFielder && <label>{wicket === "stumped" ? "Keeper" : wicket === "caught" ? "Caught by (catch point)" : "Fielder (optional)"}<select value={fielder} onChange={e => setFielder(e.target.value)}><option value="">Select</option>{fieldingSquad.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
+          <label>How out<Select value={wicket} onChange={e => { const w = e.target.value as WicketType; setWicket(w); if (STRIKER_ONLY.includes(w)) setOutId(striker) }}>{WICKETS.filter(([v]) => WICKETS_FOR[extra].includes(v)).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></label>
+          <label>Batter out<Select value={outId} onChange={e => setOutId(e.target.value)}><option value="">Select</option>{[striker, nonStriker].filter(Boolean).map(id => <option key={id} value={id} disabled={STRIKER_ONLY.includes(wicket) && id !== striker}>{players.find(p => p.id === id)?.name}{id === striker ? " (striker)" : " (non-striker)"}</option>)}</Select></label>
+          {needFielder && <label>{wicket === "stumped" ? "Keeper" : wicket === "caught" ? "Caught by (catch point)" : "Fielder (optional)"}<Select value={fielder} onChange={e => setFielder(e.target.value)}><option value="">Select</option>{fieldingSquad.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</Select></label>}
         </div>}
         <div className="score-hint">{wicket === "retired_out" ? "Retired out happens between deliveries — it is NOT a ball and adds no runs. Pick the batter who retired, then save." : extra === "wide" ? "Wide: 1 run added automatically. Tap extra runs taken (usually 0)." : extra === "noball" ? "No-ball: 1 run added automatically. Tap runs scored off the bat." : extra === "bye" || extra === "legbye" ? "Tap runs taken as byes." : wicket ? "Tap runs completed before the wicket (usually 0)." : "Tap runs scored off the bat."}</div>
         {wicket === "retired_out"

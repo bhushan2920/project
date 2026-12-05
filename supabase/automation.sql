@@ -560,6 +560,130 @@ left join lateral(select count(*)::integer catches from public.balls b where b.f
 
 grant select on public.innings_totals,public.points_table,public.batting_stats,public.bowling_stats,public.all_rounder_stats to anon,authenticated;
 
+-- ---------- activity log (admins only): who created, changed or deleted what, and when ----------
+create table if not exists public.audit_log (
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(),
+  actor_id uuid,                -- null = the system (scheduled auto-start, server tasks)
+  actor_name text,
+  actor_email text,
+  action text not null check (action in ('create','update','delete')),
+  entity text not null,         -- tournament | team | player | match | referee | ball | user
+  record_id text,
+  tournament_id uuid,           -- no foreign keys: the log keeps entries of deleted things
+  match_id uuid,
+  summary text not null,
+  changes jsonb                 -- update: {field: [old, new]}; delete: the removed row
+);
+create index if not exists audit_log_at_idx on public.audit_log (at desc);
+create index if not exists audit_log_match_idx on public.audit_log (match_id, at desc);
+create index if not exists audit_log_tournament_idx on public.audit_log (tournament_id, at desc);
+alter table public.audit_log enable row level security;
+revoke all on public.audit_log from anon, authenticated;
+grant select on public.audit_log to authenticated;
+drop policy if exists audit_log_admin_read on public.audit_log;
+create policy audit_log_admin_read on public.audit_log for select to authenticated using (public.is_admin());
+
+create or replace function public.audit_team_name(p_id text)
+returns text language sql stable security definer set search_path = ''
+-- empty stays empty (shown as —); only a real id that no longer exists is "a deleted team"
+as $$ select case when p_id is null then null else coalesce((select name from public.teams where id::text = p_id), 'a deleted team') end $$;
+create or replace function public.audit_player_name(p_id text)
+returns text language sql stable security definer set search_path = ''
+as $$ select coalesce((select name from public.players where id::text = p_id), '—') $$;
+
+create or replace function public.audit_row()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+declare
+  r jsonb; o jsonb;
+  act text := case tg_op when 'INSERT' then 'create' when 'UPDATE' then 'update' else 'delete' end;
+  ent text; rec text; v_tour uuid; v_match uuid; s text; ch jsonb; what text; diff text;
+  uid uuid := (select auth.uid());
+  runs int; lbl text;
+begin
+  r := case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end;
+  o := case when tg_op = 'INSERT' then null else to_jsonb(old) end;
+
+  -- updates: only real changes, shown as {field: [old, new]}
+  if tg_op = 'UPDATE' then
+    select jsonb_object_agg(k, jsonb_build_array(o -> k, r -> k)) into ch
+      from jsonb_object_keys(r) k where (o -> k) is distinct from (r -> k) and k not in ('created_at');
+    if ch is null then return null; end if;
+  elsif tg_op = 'DELETE' then
+    ch := o;
+  end if;
+
+  if tg_table_name = 'tournaments' then
+    ent := 'tournament'; v_tour := (r ->> 'id')::uuid; what := 'tournament "' || (r ->> 'name') || '"';
+  elsif tg_table_name = 'teams' then
+    ent := 'team'; v_tour := (r ->> 'tournament_id')::uuid; what := 'team "' || (r ->> 'name') || '"';
+  elsif tg_table_name = 'players' then
+    ent := 'player';
+    select t.tournament_id into v_tour from public.teams t where t.id = (r ->> 'team_id')::uuid;
+    if tg_op = 'DELETE' and v_tour is null then return null; end if;  -- deleted with its team
+    what := 'player "' || (r ->> 'name') || '" (' || public.audit_team_name(r ->> 'team_id') || ')';
+  elsif tg_table_name = 'matches' then
+    ent := 'match'; v_match := (r ->> 'id')::uuid; v_tour := (r ->> 'tournament_id')::uuid;
+    what := 'match ' || public.audit_team_name(r ->> 'team_a') || ' vs ' || public.audit_team_name(r ->> 'team_b')
+            || ' (' || to_char(((r ->> 'scheduled_at')::timestamptz) at time zone 'Asia/Kolkata', 'DD Mon HH12:MI AM') || ')';
+  elsif tg_table_name = 'match_referees' then
+    ent := 'referee'; v_match := (r ->> 'match_id')::uuid;
+    select m.tournament_id into v_tour from public.matches m where m.id = v_match;
+    -- removed together with a deleted match: the match entry already says so
+    if tg_op = 'DELETE' and v_tour is null then return null; end if;
+    what := 'referee ' || coalesce((select name from public.profiles where id = (r ->> 'referee_id')::uuid), '—');
+  elsif tg_table_name = 'balls' then
+    ent := 'ball'; v_match := (r ->> 'match_id')::uuid;
+    if tg_op = 'UPDATE' then return null; end if;           -- only renumbering after a correction
+    select m.tournament_id into v_tour from public.matches m where m.id = v_match;
+    if tg_op = 'DELETE' and v_tour is null then return null; end if;  -- deleted with its match
+    runs := (r ->> 'runs_off_bat')::int + (r ->> 'extra_runs')::int;
+    lbl := case when r ->> 'extra_type' = 'retired' then 'retired out'
+                else runs || case r ->> 'extra_type' when 'wide' then ' wd' when 'noball' then ' nb' when 'bye' then ' b' when 'legbye' then ' lb' else '' end
+                     || case when r ->> 'wicket_type' is not null then ' + WICKET (' || replace(r ->> 'wicket_type', '_', ' ') || ', ' || public.audit_player_name(r ->> 'player_out_id') || ')' else '' end end;
+    what := 'ball ' || case when (r ->> 'innings')::int > 2 then 'SO ' else '' end
+            || ((r ->> 'over_no')::int) || '.' || (r ->> 'ball_no') || ' (innings ' || (r ->> 'innings') || '): ' || lbl
+            || ' — ' || public.audit_player_name(r ->> 'striker_id') || ' facing ' || public.audit_player_name(r ->> 'bowler_id');
+  elsif tg_table_name = 'profiles' then
+    ent := 'user'; what := 'user "' || (r ->> 'name') || '" (' || (r ->> 'role') || ')';
+  else
+    return null;
+  end if;
+
+  if tg_op = 'UPDATE' then
+    -- readable list of what changed; team ids shown as team names
+    select string_agg(k || ': ' ||
+             case when k in ('team_a','team_b','winner_team_id','batting_first','toss_winner') then coalesce(public.audit_team_name(o ->> k), '—') else coalesce(o ->> k, '—') end
+             || ' → ' ||
+             case when k in ('team_a','team_b','winner_team_id','batting_first','toss_winner') then coalesce(public.audit_team_name(r ->> k), '—') else coalesce(r ->> k, '—') end, '; ')
+      into diff from jsonb_object_keys(ch) k;
+  end if;
+  rec := r ->> 'id';
+  s := case act when 'create' then case ent when 'ball' then 'Scored ' else 'Created ' end
+                when 'delete' then 'Deleted ' else 'Changed ' end
+       || what || coalesce(' — ' || diff, '');
+
+  insert into public.audit_log (actor_id, actor_name, actor_email, action, entity, record_id, tournament_id, match_id, summary, changes)
+  values (uid,
+          coalesce((select name from public.profiles where id = uid), case when uid is null then 'System' end),
+          (select email from auth.users where id = uid),
+          act, ent, rec, v_tour, v_match, s, ch);
+  return null;
+end $$;
+
+do $audit$
+declare t text;
+begin
+  foreach t in array array['tournaments','teams','players','matches','match_referees','balls','profiles'] loop
+    execute format('drop trigger if exists audit_row on public.%I', t);
+    execute format('create trigger audit_row after insert or update or delete on public.%I for each row execute function public.audit_row()', t);
+  end loop;
+end $audit$;
+revoke all on function public.audit_row() from public, anon, authenticated;
+revoke all on function public.audit_team_name(text) from public, anon, authenticated;
+revoke all on function public.audit_player_name(text) from public, anon, authenticated;
+
 -- ---------- permissions ----------
 revoke all on function public.innings_limits(uuid, smallint) from public, anon, authenticated;
 revoke all on function public.matches_check_tournament() from public, anon, authenticated;

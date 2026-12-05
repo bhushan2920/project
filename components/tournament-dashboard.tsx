@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import AdminPanel from "@/components/admin-panel"
 import ScorePanel from "@/components/score-panel"
 import MatchCentre from "@/components/match-centre"
-import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, ChevronDown, ChevronRight, CircleHelp, ClipboardPen, EyeOff, Crown, Flag, House, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Trophy, Users, X } from "lucide-react"
+import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, Check, ChevronDown, ChevronRight, CircleHelp, ClipboardPen, EyeOff, Crown, Flag, House, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Trophy, Users, X } from "lucide-react"
 import { isSupabaseConfigured } from "@/lib/supabase"
 import { signOut, useAuth } from "@/lib/auth"
 import SignInDialog from "@/components/sign-in-dialog"
@@ -44,7 +44,7 @@ function TeamMark({ short, color, size = "md" }: { short: string; color: string;
   return <span className={`team-mark mark-${size}`} style={{ backgroundColor: `${color}18`, color }}>{short.slice(0, 3)}</span>
 }
 function Status({ status }: { status: string }) { return <span className={`status ${status.toLowerCase()}`}>{status === "LIVE" && <i />}{status}</span> }
-const nrrClass = (nrr: string) => (nrr.startsWith("−") ? "negative" : "positive")
+const nrrClass = (nrr: string) => (nrr.startsWith("−") ? "negative" : nrr === "0.00" ? "" : "positive") // 0.00 stays neutral
 const pad = (n: number) => String(n).padStart(2, "0")
 
 export default function TournamentDashboard() {
@@ -157,9 +157,7 @@ export default function TournamentDashboard() {
     <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
       <div className="brand"><div className="brand-lockup"><span className="brand-icon"><CricketBallIcon/></span><span className="brand-text"><b>Cricket Tournaments</b><small>LIVE SCORES &amp; STATS</small></span></div><button className="mobile-close" onClick={() => setMobileMenu(false)} aria-label="Close navigation"><X size={18}/></button></div>
       <div className="season-label">TOURNAMENT</div>{tournaments.length > 0
-        ? <label className="season-select"><TournamentLogo t={current}/><span className="season-pick"><b>{current?.name ?? "Choose tournament"}</b><small>{tournaments.length > 1 ? "Tap to switch" : current?.season ? `Season ${current.season}` : "Tournament"}</small></span><ChevronDown size={15}/>
-            <select aria-label="Choose tournament" value={tournamentId ?? ""} onChange={e => { chooseTournament(e.target.value); setMobileMenu(false) }}>{tournaments.map(t => <option key={t.id} value={t.id}>{t.name}{t.season ? ` (${t.season})` : ""}{t.status === "completed" ? " · completed" : t.status === "upcoming" ? " · upcoming" : ""}{t.is_public === false ? " · hidden" : ""}</option>)}</select>
-          </label>
+        ? <TournamentPicker tournaments={tournaments} current={current} onChoose={id => { chooseTournament(id); setMobileMenu(false) }}/>
         : <div className="season-select"><span className="season-icon"><Trophy size={16}/></span><span><b>Cricket Tournament</b><small>{isAdmin ? "Create one in Manage tournament" : "No tournament yet"}</small></span></div>}
       <div className="nav-caption">MENU</div><nav className="main-nav" aria-label="Main navigation">{nav.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${tab === label ? "active" : ""}`} onClick={() => { setTab(label); setMobileMenu(false) }}><Icon size={17}/>{label}{label === "Fixtures" && <span className="nav-count">{fixtures.length}</span>}</button>)}</nav>
       <div className="sidebar-bottom">{isStaff && <><div className="season-label">{isAdmin ? "ADMIN" : "REFEREE"}</div><button className={`nav-item ${tab === "Score" ? "active" : ""}`} onClick={() => { setTab("Score"); setMobileMenu(false) }}><ClipboardPen size={17}/>Score matches</button>{isAdmin && <button className={`nav-item ${tab === "Admin" ? "active" : ""}`} onClick={() => { setTab("Admin"); setMobileMenu(false) }}><Settings size={17}/>Manage tournament</button>}</>}<div className="help-card"><div className="help-icon"><CircleHelp size={17}/></div><b>Need a hand?</b><span>Get help with the tournament</span><button onClick={() => dlg.notice({ title: "Need help?", message: "Contact your tournament admin for team changes, match schedules, scores or a login. Admins and referees can sign in from the top-right button.", okLabel: "Got it" })}>Contact admin <ArrowRight size={13}/></button></div><div className="profile-row"><span className="avatar">{initials || "G"}</span><span className="profile-copy"><b>{displayName}</b><small>{roleLabel}</small></span>{session ? <button aria-label="Sign out" title="Sign out" onClick={() => signOut()}><LogOut size={15}/></button> : <button aria-label="Sign in" title="Sign in" onClick={() => setShowSignIn(true)}><ChevronDown size={15}/></button>}</div></div>
@@ -168,7 +166,7 @@ export default function TournamentDashboard() {
     {openMatch && <MatchCentre matchId={openMatch} onClose={() => setOpenMatch(null)}/>}
     {mobileMenu && <button className="mobile-scrim" onClick={() => setMobileMenu(false)} aria-label="Close menu"/>}
     <main className="main-area">
-      <header className="topbar"><div className="topbar-start"><button className="mobile-menu-btn" onClick={() => setMobileMenu(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="crumb">Tournament <ChevronRight size={14}/> <b>{tab}</b></div></div><div className="top-actions"><span className="season-chip" title={loadError ?? undefined}><span/> {sourceLabel}</span><button className="icon-button" aria-label="Search" onClick={() => setTab("Fixtures")}><Search size={17}/></button>{session ? <button className="login-button" onClick={() => signOut()}>{roleLabel} · Sign out <LogOut size={14}/></button> : <button className="login-button" onClick={() => setShowSignIn(true)}>Sign in <ArrowRight size={14}/></button>}</div></header>
+      <header className="topbar"><div className="topbar-start"><button className="mobile-menu-btn" onClick={() => setMobileMenu(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="crumb">Tournament <ChevronRight size={14}/> <b>{tab}</b></div></div><div className="top-actions"><span className="season-chip" title={loadError ?? undefined}><span/> {sourceLabel}</span><button className="icon-button" aria-label="Search" onClick={() => setTab("Fixtures")}><Search size={17}/></button>{session ? <button className="login-button" onClick={() => signOut()} title={`${roleLabel} · Sign out`}><span className="login-role">{roleLabel} · </span>Sign out <LogOut size={14}/></button> : <button className="login-button" onClick={() => setShowSignIn(true)}>Sign in <ArrowRight size={14}/></button>}</div></header>
       <div className="content-wrap">
         {source === "demo" && <div className="demo-warning"><CircleHelp size={16}/><span>{isSupabaseConfigured ? `Could not load from Supabase (${loadError ?? "unknown error"}). Showing demo data.` : "Supabase is not configured. Showing demo data — add keys to .env.local."}</span></div>}
         {isAdmin && current?.is_public === false && <div className="demo-warning"><EyeOff size={16}/><span><b>{current.name}</b> is hidden — only admins can see it. Make it visible in Manage tournament → Tournaments.</span></div>}
@@ -207,6 +205,46 @@ function CricketBallIcon() {
     <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.8"/>
     <path d="M8.2 4.2c2.4 2.2 3.6 4.9 3.6 7.8s-1.2 5.6-3.6 7.8M15.8 4.2c-2.4 2.2-3.6 4.9-3.6 7.8s1.2 5.6 3.6 7.8" stroke="currentColor" strokeWidth="1.4" strokeDasharray="1.6 1.8" strokeLinecap="round"/>
   </svg>
+}
+
+/** Sidebar tournament switcher: a styled menu instead of the browser's plain list. */
+function TournamentPicker({ tournaments, current, onChoose }: { tournaments: Tournament[]; current: Tournament | null; onChoose: (id: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0) // keyboard highlight
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    setActive(Math.max(0, tournaments.findIndex(t => t.id === current?.id)))
+    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
+    document.addEventListener("pointerdown", away)
+    return () => document.removeEventListener("pointerdown", away)
+  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (id: string) => { setOpen(false); if (id !== current?.id) onChoose(id) }
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") { setOpen(false); return }
+    if (!open && (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ")) { e.preventDefault(); setOpen(true); return }
+    if (!open) return
+    if (e.key === "ArrowDown") { e.preventDefault(); setActive(i => Math.min(tournaments.length - 1, i + 1)) }
+    if (e.key === "ArrowUp") { e.preventDefault(); setActive(i => Math.max(0, i - 1)) }
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(tournaments[active].id) }
+  }
+  const statusLabel = (t: Tournament) => t.status === "completed" ? "Completed" : t.status === "upcoming" ? "Upcoming" : "Active"
+  return <div className={`t-picker ${open ? "open" : ""}`} ref={box} onKeyDown={onKey}>
+    <button type="button" className="season-select t-picker-btn" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+      <TournamentLogo t={current}/>
+      <span className="season-pick"><b>{current?.name ?? "Choose tournament"}</b><small>{tournaments.length > 1 ? "Tap to switch" : current?.season ? `Season ${current.season}` : "Tournament"}</small></span>
+      <ChevronDown size={15} className="t-picker-chev"/>
+    </button>
+    {open && <ul className="t-picker-menu" role="listbox" aria-label="Choose tournament">
+      {tournaments.map((t, i) => <li key={t.id} role="option" aria-selected={t.id === current?.id}
+        className={`${t.id === current?.id ? "selected" : ""} ${i === active ? "active" : ""}`}
+        onPointerEnter={() => setActive(i)} onClick={() => pick(t.id)}>
+        <TournamentLogo t={t}/>
+        <span className="t-picker-text"><b>{t.name}</b><small>{t.season ? `Season ${t.season} · ` : ""}{statusLabel(t)}{t.is_public === false ? " · Hidden" : ""}</small></span>
+        {t.id === current?.id && <Check size={16} className="t-picker-check"/>}
+      </li>)}
+    </ul>}
+  </div>
 }
 
 /** Tournament logo if it has one, otherwise a trophy. */
