@@ -483,3 +483,62 @@ label.season-select{position:relative;cursor:pointer}
 .form-grid .span-3{grid-column:1/-1}
 .admin-form .check-row{flex-wrap:nowrap;align-items:center;font-size:13px;color:#3d443d}
 .admin-form .check-row>input{flex:0 0 auto;width:16px;height:16px;margin:0}
+
+/* ---- match centre: who is batting, balls left in the over ---- */
+.mc-now{display:flex;flex-direction:column;gap:8px}
+.mc-now p{margin:0}
+.mc-now em{font-style:italic;color:#90958f}
+.mc-bat{display:inline-block;margin-right:5px;font-size:13px;line-height:1}
+.mc-striker{font-weight:700;color:#1d271e}
+.mc-over{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.mc-over .ball-chip{border:1px solid #e4e7e1;background:#fff;border-radius:16px;min-width:30px;width:auto;height:30px;padding:0 7px;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#1d271e}
+.mc-over .ball-chip.is-w{background:#a8343f;border-color:#a8343f;color:#fff}
+.mc-over .ball-chip.is-b{background:#eaf3f8;border-color:#c9dfec;color:#155b84}
+.mc-over .ball-chip.is-empty{border-style:dashed;background:transparent;min-width:30px}
+.mc-left{font-size:12px;font-weight:600;color:#155b84;margin-left:4px}
+.mc-row.mc-batting{background:#f3f8fb}
+@media(max-width:640px){.mc-over .ball-chip{min-width:28px;height:28px;font-size:11px}.mc-left{flex-basis:100%;margin-left:0}}
+.live-crease{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:10px 17px;border-top:1px solid #edf0eb;font-size:12px;color:#4d574d}
+.live-crease-bat{display:flex;align-items:center;gap:6px}
+.live-crease b{color:#1d271e}
+.live-crease em{color:#90958f}
+.live-crease small{font-size:10px;letter-spacing:.4px;color:#858b84;text-transform:uppercase;margin-right:3px}
+.live-crease-left{margin-left:auto;font-weight:600;color:#155b84}
+@media(max-width:640px){.live-crease-left{margin-left:0;flex-basis:100%}}
+
+/* ---- match centre overs tab: over header on top, balls below, same on every row ---- */
+.mc-over-line{display:grid;grid-template-columns:110px 1fr auto;align-items:center;column-gap:12px;row-gap:8px}
+.mc-over-line .over-no{flex:none}
+.mc-over-runs{font-size:12px;font-weight:700;color:#1d271e;white-space:nowrap;text-align:right;grid-column:3;grid-row:1}
+.mc-over-runs em{font-style:normal;margin-left:6px;color:#a8343f}
+.mc-over-line .ball-chips{grid-column:2;grid-row:1;gap:6px}
+.mc-over-line .ball-chip{min-width:34px;height:32px;padding:0 8px;font-size:12px}
+@media(max-width:640px){
+  .mc-over-line{grid-template-columns:1fr auto;padding:11px 0}
+  .mc-over-line .over-no{grid-column:1;grid-row:1;display:flex;align-items:baseline;gap:8px;min-width:0}
+  .mc-over-line .over-no small{margin:0}
+  .mc-over-runs{grid-column:2;grid-row:1}
+  .mc-over-line .ball-chips{grid-column:1/-1;grid-row:2;gap:5px}
+  .mc-over-line .ball-chip{min-width:32px;height:30px;padding:0 6px;font-size:12px;border-radius:15px}
+}
+.mc-over-line:first-child{border-top:0;padding-top:2px}
+@media(max-width:640px){.mc-over-line .ball-chips{gap:4px}.mc-over-line .ball-chip{min-width:30px;padding:0 5px}}
+/* match centre squads: team name as a clear bold heading */
+.mc-squads .admin-card h3{display:flex;align-items:center;justify-content:space-between;margin:0 0 6px;padding-bottom:8px;font-size:16px;font-weight:800;color:#1d271e;letter-spacing:-.2px}
+.mc-squads .admin-card h3 small{font-size:11px;font-weight:600;color:#858b82;letter-spacing:0}
+/* run pad: impossible runs for this delivery are greyed out */
+.run-pad button:disabled{opacity:.28;cursor:not-allowed;transform:none}
+.hint.run-rule{margin:8px 0 0;font-size:12px;color:#8a5a00;background:#fff7e6;border-radius:8px;padding:7px 10px}
+/* score page: the blue score box opens the full scorecard */
+.score-board.clickable{cursor:pointer;position:relative;transition:box-shadow .15s,transform .1s}
+.score-board.clickable:hover{box-shadow:0 0 0 2px #9cc3da}
+.score-board.clickable:active{transform:scale(.99)}
+.score-board.clickable:focus-visible{outline:2px solid #197ca4;outline-offset:2px}
+.score-board-open{position:absolute;top:8px;right:10px;display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:#155b84;background:rgba(255,255,255,.75);border-radius:999px;padding:3px 8px}
+.score-board.clickable{padding-top:36px}
+/* last wicket line (score page and match centre) */
+.last-wkt{display:flex;flex-direction:column;gap:6px;font-size:12px;color:#4d574d;background:#fbf6f6;border:1px solid #f1dfe1;border-radius:10px;padding:9px 12px;margin:10px 0}
+.last-wkt b{color:#a8343f}
+.last-wkt-warn{align-self:flex-start;font-weight:700;color:#fff;background:#a8343f;border-radius:999px;padding:3px 10px;font-size:11px;letter-spacing:.2px}
+.last-wkt{flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px}
+.last-wkt-warn{align-self:center}

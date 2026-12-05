@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { CalendarPlus, Check, ChevronDown, Eye, EyeOff, Star, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
 import { supabase } from "@/lib/supabase"
 import { teamColor, type Tournament } from "@/lib/tournament-data"
@@ -48,8 +48,12 @@ export default function AdminPanel({ onChanged, tournamentId, tournaments, onTou
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
 
+  const loadSeq = useRef(0)
   const load = useCallback(async () => {
     if (!supabase) return
+    // tournaments exist but none chosen yet: wait, never list every tournament's teams together
+    if (tournaments.length > 0 && !tournamentId) return
+    const seq = ++loadSeq.current
     const scoped = (q: any) => (tournamentId ? q.eq("tournament_id", tournamentId) : q) // eslint-disable-line @typescript-eslint/no-explicit-any
     let [t, p, m, pr, mr] = await Promise.all([
       scoped(supabase.from("teams").select("id,name,short_name").order("name")),
@@ -62,11 +66,12 @@ export default function AdminPanel({ onChanged, tournamentId, tournaments, onTou
       // automation.sql not run yet: no tournament column, show everything
       ;[t, m] = await Promise.all([supabase.from("teams").select("id,name,short_name").order("name"), supabase.from("matches").select("*").order("scheduled_at")])
     }
+    if (seq !== loadSeq.current) return // a newer load has started (tournament switched)
     const err = [t, p, m, pr, mr].find(r => r.error)?.error
     if (err) setMessage({ kind: "error", text: err.message })
     setTeams((t.data ?? []) as Team[]); setPlayers((p.data ?? []) as Player[]); setMatches((m.data ?? []) as Match[])
     setProfiles((pr.data ?? []) as Profile[]); setAssignments(mr.data ?? [])
-  }, [tournamentId])
+  }, [tournamentId, tournaments.length])
   useEffect(() => { load() }, [load])
 
   /** Runs a write, shows the result, then reloads admin and public data. */
@@ -318,7 +323,7 @@ function TeamsSection({ teams, players, busy, run, tournamentId }: { teams: Team
 
 /* ---------------- Matches ---------------- */
 type MatchForm = { id?: string; umpire: string; team_a: string; team_b: string; when: string; overs: number; max_overs_per_bowler: number; stage: Match["stage"]; status: Match["status"]; toss_winner: string; batting_first: string; winner_team_id: string; result_note: string; referees: string[] }
-const emptyMatch = (): MatchForm => ({ umpire: "", team_a: "", team_b: "", when: "", overs: 16, max_overs_per_bowler: 4, stage: "league", status: "upcoming", toss_winner: "", batting_first: "", winner_team_id: "", result_note: "", referees: [] })
+const emptyMatch = (): MatchForm => ({ umpire: "", team_a: "", team_b: "", when: "", overs: 8, max_overs_per_bowler: 2, stage: "league", status: "upcoming", toss_winner: "", batting_first: "", winner_team_id: "", result_note: "", referees: [] })
 
 function MatchesSection({ tournamentId, teams, matches, referees, assignments, teamName, busy, run }: { tournamentId: string | null; teams: Team[]; matches: Match[]; referees: Profile[]; assignments: { match_id: string; referee_id: string }[]; teamName: (id: string | null) => string; busy: boolean; run: RunFn }) {
   const dlg = useDialog()
@@ -332,8 +337,15 @@ function MatchesSection({ tournamentId, teams, matches, referees, assignments, t
     result_note: m.result_note ?? "", referees: assignments.filter(a => a.match_id === m.id).map(a => a.referee_id),
   })
 
+  // a quick double tap on "Schedule match" must not create the match twice
+  const saving = useRef(false)
   const save = async (e: FormEvent) => {
     e.preventDefault()
+    if (!form || saving.current) return
+    saving.current = true
+    try { await saveNow() } finally { saving.current = false }
+  }
+  const saveNow = async () => {
     if (!form) return
     if (form.team_a === form.team_b) return run("", async () => ({ error: { message: "Pick two different teams" } }))
     const row = {
@@ -398,7 +410,11 @@ function MatchesSection({ tournamentId, teams, matches, referees, assignments, t
           </div>
           <div className="row-actions">
             <button className="icon-btn" onClick={() => { edit(m); window.scrollTo({ top: 0, behavior: "smooth" }) }} aria-label="Edit match"><Pencil size={16}/></button>
-            <button className="icon-btn danger" disabled={busy} onClick={async () => { if (await dlg.confirm({ title: `Delete ${teamName(m.team_a)} vs ${teamName(m.team_b)}?`, message: "The match and every ball scored in it are deleted, and the points table is recalculated. This cannot be undone.", confirmLabel: "Delete match", tone: "danger" })) run("Match deleted", () => supabase!.from("matches").delete().eq("id", m.id)) }} aria-label="Delete match"><Trash2 size={16}/></button>
+            <button className="icon-btn danger" disabled={busy} onClick={async () => { if (await dlg.confirm({ title: `Delete ${teamName(m.team_a)} vs ${teamName(m.team_b)}?`, message: "The match and every ball scored in it are deleted, and the points table is recalculated. This cannot be undone.", confirmLabel: "Delete match", tone: "danger" })) run("Match deleted", async () => {
+              const r = await supabase!.from("matches").delete().eq("id", m.id).select("id")
+              if (r.error) return r
+              return r.data?.length ? r : { error: { message: "The match was not deleted (no permission or it was already removed). Refresh and try again." } }
+            }) }} aria-label="Delete match"><Trash2 size={16}/></button>
           </div>
         </section>
       })}

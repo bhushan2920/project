@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { X } from "lucide-react"
 import { supabase } from "@/lib/supabase"
 import { teamColor } from "@/lib/tournament-data"
-import { ballDescription, ballLabel } from "@/lib/ball-label"
+import { ballDescription, ballLabel, creaseAfter } from "@/lib/ball-label"
 
 type Team = { id: string; name: string; short_name: string }
 type Player = { id: string; team_id: string; name: string; is_captain: boolean; is_vice_captain: boolean }
@@ -16,6 +16,11 @@ type View = "Scorecard" | "Squads" | "Overs"
 const legal = (b: Ball) => b.extra_type !== "wide" && b.extra_type !== "noball" && b.extra_type !== "retired"
 const ov = (n: number) => `${Math.floor(n / 6)}.${n % 6}`
 const label = ballLabel
+
+/** The two batters at the crease after the last delivery of `list` (one innings). */
+const crease = (list: Ball[]) => creaseAfter(list[list.length - 1], list.filter(legal).length)
+
+const Bat = ({ title }: { title: string }) => <span className="mc-bat" title={title} aria-label={title}>🏏</span>
 
 export default function MatchCentre({ matchId, onClose }: { matchId: string; onClose: () => void }) {
   const [match, setMatch] = useState<Match | null>(null)
@@ -70,6 +75,9 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
   const card = useMemo(() => {
     const list = balls.filter(b => b.innings === shownInnings)
     const order: string[] = []
+    const last = list[list.length - 1]
+    const atCrease = last ? [last.striker_id, last.non_striker_id].filter(id => id !== last.player_out_id) : []
+    const now = crease(list)
     for (const b of list) for (const id of [b.striker_id, b.non_striker_id]) if (!order.includes(id)) order.push(id)
     const batting = order.map(id => {
       const faced = list.filter(b => b.striker_id === id)
@@ -79,8 +87,10 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
       let how = "not out"
       if (out) {
         const bw = name(out.bowler_id), f = name(out.fielder_id)
-        how = ({ bowled: `b ${bw}`, caught: out.fielder_id === out.bowler_id ? `c & b ${bw}` : `c ${f} b ${bw}`, lbw: `lbw b ${bw}`, run_out: out.fielder_id ? `run out (${f})` : "run out", stumped: `st ${f} b ${bw}`, hit_wicket: `hit wicket b ${bw}`, retired_out: "retired out", obstructing_field: "obstructing the field" } as Record<string, string>)[out.wicket_type!] ?? out.wicket_type!
+        how = ({ bowled: `b ${bw}`, caught: out.fielder_id === out.bowler_id ? `c & b ${bw}` : `c ${f} b ${bw}`, lbw: `lbw b ${bw}`, run_out: out.fielder_id ? `run out (${f})` : "run out", stumped: `st ${f} b ${bw}`, hit_wicket: `hit wicket b ${bw}`, retired_out: "(retired out)", obstructing_field: "obstructing the field" } as Record<string, string>)[out.wicket_type!] ?? out.wicket_type!
       }
+      // not out but no longer at the crease = retired hurt (they may come back)
+      else if (!atCrease.includes(id)) how = "(retired hurt)"
       return { id, runs, bf, fours: faced.filter(b => b.runs_off_bat === 4).length, sixes: faced.filter(b => b.runs_off_bat === 6).length, how, out: !!out }
     })
     const bowlers: string[] = []
@@ -97,7 +107,7 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
     const bt = battingIn(shownInnings)
     const yetToBat = players.filter(p => p.team_id === bt && !order.includes(p.id))
     const overs = Object.entries(list.reduce<Record<number, Ball[]>>((a, b) => { (a[b.over_no] ??= []).push(b); return a }, {})).sort((a, b) => Number(b[0]) - Number(a[0]))
-    return { batting, bowling, extras, yetToBat, overs, last: list[list.length - 1] }
+    return { batting, bowling, extras, yetToBat, overs, last, now }
   }, [balls, shownInnings, players, name, match]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error) return <Shell onClose={onClose}><p className="muted">{error}</p></Shell>
@@ -108,10 +118,27 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
   const soA = 2 * soCount + 1, soB = soA + 1, t3 = totals(soA), t4 = totals(soB)
   const scoreFor = (teamId: string) => { const i = battingIn(1) === teamId ? t1 : battingIn(2) === teamId ? t2 : null; return i && i.any ? `${i.runs}/${i.wkts}` : "—" }
   const oversFor = (teamId: string) => { const i = battingIn(1) === teamId ? t1 : battingIn(2) === teamId ? t2 : null; return i && i.any ? `${ov(i.legal)} ov` : "" }
+  const soName = `Super over${soCount > 1 ? ` ${soCount}` : ""}`
+  const needLine = (who: string | undefined, need: number, left: number) => need <= 0 ? `${who} have reached the target`
+    : `${who} need ${need} run${need === 1 ? "" : "s"} from ${left} ball${left === 1 ? "" : "s"}${left > 0 ? ` · RRR ${(need * 6 / left).toFixed(2)}` : ""}`
   const chaseInfo = match.status !== "live" ? null
-    : t4.any ? `Super over${soCount > 1 ? ` ${soCount}` : ""}: ${team(battingIn(soB))?.name} need ${Math.max(0, t3.runs + 1 - t4.runs)} from ${Math.max(0, 6 - t4.legal)} balls`
-    : hasSuperOver ? `Super over${soCount > 1 ? ` ${soCount}` : ""} in progress`
-    : t2.any ? `${team(battingIn(2))?.name} need ${Math.max(0, t1.runs + 1 - t2.runs)} from ${Math.max(0, match.overs * 6 - t2.legal)} balls` : null
+    : soCount > 0 && t4.any ? `${soName}: ${needLine(team(battingIn(soB))?.name, t3.runs + 1 - t4.runs, Math.max(0, 6 - t4.legal))}`
+    : soCount > 0 && t3.any ? `${soName}: ${team(battingIn(soA))?.name} batting · ${t3.runs}/${t3.wkts} (${ov(t3.legal)})`
+    : soCount > 0 ? `${soName} about to start`
+    : t2.any ? needLine(team(battingIn(2))?.name, t1.runs + 1 - t2.runs, Math.max(0, match.overs * 6 - t2.legal))
+    : t1.any ? `${team(battingIn(1))?.name} batting · CRR ${t1.legal ? (t1.runs * 6 / t1.legal).toFixed(2) : "0.00"}` : null
+  // the innings being played right now (live matches only)
+  const liveInn = currentInnings
+  const lt = totals(liveInn)
+  const quota = liveInn > 2 ? 6 : match.overs * 6
+  const allOut = liveInn > 2 ? 2 : Math.max(players.filter(p => p.team_id === battingIn(liveInn)).length - 1, 1)
+  const target = liveInn % 2 === 0 ? totals(liveInn - 1).runs + 1 : Infinity
+  const inningsOpen = match.status === "live" && lt.any && lt.legal < quota && lt.wkts < allOut && lt.runs < target
+  const liveList = balls.filter(b => b.innings === liveInn)
+  const liveNow = crease(liveList)
+  const overDone = lt.legal % 6 === 0
+  const thisOver = overDone ? [] : liveList.filter(b => b.over_no === Math.floor(lt.legal / 6))
+  const ballsLeftInOver = overDone ? 6 : 6 - (lt.legal % 6)
   const status = match.status === "completed" ? "RESULT" : match.status.toUpperCase()
 
   return <Shell onClose={onClose}>
@@ -121,16 +148,24 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
       <span className="grow"><b>{t?.name}</b>{match.winner_team_id === id && <small className="mc-win">Winner</small>}</span>
       <span className="mc-score"><strong>{scoreFor(id)}</strong><small>{oversFor(id)}</small></span>
     </div> })}</div>
-    <p className="mc-note">{match.result_note ?? chaseInfo ?? (match.toss_winner ? `${team(match.toss_winner)?.name} won the toss · ${team(match.batting_first)?.name} bat first` : match.status === "upcoming" ? "Squads below. Scores appear here live once the match starts." : "Match in progress")}</p>
+    <p className="mc-note">{(match.status === "live" ? null : match.result_note) ?? chaseInfo ?? (match.toss_winner ? `${team(match.toss_winner)?.name} won the toss · ${team(match.batting_first)?.name} bat first` : match.status === "upcoming" ? "Squads below. Scores appear here live once the match starts." : "Match in progress")}</p>
     {hasSuperOver && Array.from({ length: soCount }, (_, k) => k + 1).filter(k => totals(2 * k + 1).any).map(k => { const a = totals(2 * k + 1), b = totals(2 * k + 2); return <p className="mc-super" key={k}><b>Super over{soCount > 1 ? ` ${k}` : ""}</b> {team(battingIn(2 * k + 1))?.short_name} {a.runs}/{a.wkts} ({ov(a.legal)}) · {team(battingIn(2 * k + 2))?.short_name} {b.any ? `${b.runs}/${b.wkts} (${ov(b.legal)})` : "yet to bat"}{b.any && a.runs === b.runs && k < soCount ? " · tied" : ""}</p> })}
-    {match.status === "live" && card.last && <p className="mc-now"><b>At the crease:</b> {name(card.last.striker_id)} & {name(card.last.non_striker_id)} · <b>Bowling:</b> {name(card.last.bowler_id)}</p>}
+    {inningsOpen && <div className="mc-now">
+      <p><b>At the crease:</b> {liveNow.striker ? <span className="mc-striker"><Bat title="On strike"/>{name(liveNow.striker)}*</span> : <em>new batter</em>}{" & "}{liveNow.nonStriker ? name(liveNow.nonStriker) : <em>new batter</em>}{!overDone && liveList.length > 0 && <> · <b>Bowling:</b> {name(liveList[liveList.length - 1].bowler_id)}</>}</p>
+      <p className="mc-over"><b>{overDone ? `Over ${lt.legal / 6 + 1} next` : `This over (${Math.floor(lt.legal / 6) + 1})`}:</b>
+        {thisOver.map(b => <span key={b.id} className={`ball-chip ${b.wicket_type ? "is-w" : b.runs_off_bat >= 4 ? "is-b" : ""}`} title={ballDescription(b)}>{label(b)}</span>)}
+        {Array.from({ length: ballsLeftInOver }, (_, i) => <span key={`e${i}`} className="ball-chip is-empty" aria-hidden="true"/>)}
+        <span className="mc-left">{ballsLeftInOver} ball{ballsLeftInOver === 1 ? "" : "s"} left in over{quota - lt.legal > ballsLeftInOver ? ` · ${quota - lt.legal} left in innings` : ""}</span></p>
+    </div>}
+
+    {inningsOpen && allOut > 1 && lt.wkts === allOut - 1 && <div className="last-wkt"><span className="last-wkt-warn">Last wicket</span><span>{team(battingIn(liveInn))?.name ?? "The batting side"} — last pair at the crease. The next wicket ends the innings.</span></div>}
 
     <div className="admin-tabs mc-tabs">{(["Scorecard", "Squads", "Overs"] as View[]).map(v => <button key={v} className={shownView === v ? "active" : ""} onClick={() => setView(v)}>{v}</button>)}</div>
 
     {shownView !== "Squads" && t1.any && <div className="innings-switch">{[1, 2, ...Array.from({ length: soCount * 2 }, (_, k) => k + 3)].map(i => <button key={i} disabled={!totals(i).any} className={shownInnings === i ? "active" : ""} onClick={() => setInnings(i)}>{team(battingIn(i))?.short_name ?? ""} {i > 2 ? `SO${soCount > 1 ? Math.floor((i - 1) / 2) : ""}` : "innings"}</button>)}</div>}
 
     {shownView === "Squads" && <div className="mc-squads">{[match.team_a, match.team_b].map(id => <div className="admin-card" key={id}>
-      <h3>{team(id)?.name}</h3>
+      <h3>{team(id)?.name}<small>{players.filter(p => p.team_id === id).length} players</small></h3>
       {players.filter(p => p.team_id === id).sort((a, b) => Number(b.is_captain) - Number(a.is_captain) || Number(b.is_vice_captain) - Number(a.is_vice_captain)).map(p => <div className="mc-player" key={p.id}>{p.name}{p.is_captain && <em className="tag">C</em>}{p.is_vice_captain && <em className="tag vc">VC</em>}</div>)}
       {players.every(p => p.team_id !== id) && <p className="muted">No players listed.</p>}
     </div>)}</div>}
@@ -138,7 +173,7 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
     {shownView === "Scorecard" && (!t1.any ? <p className="muted">No balls bowled yet.</p> : <>
       <div className="admin-card mc-table">
         <div className="mc-row mc-head"><span>Batter</span><span>R</span><span>B</span><span>4s</span><span>6s</span><span>SR</span></div>
-        {card.batting.map(r => <div className="mc-row" key={r.id}><span><b>{name(r.id)}{!r.out && "*"}</b><small>{r.how}</small></span><span><b>{r.runs}</b></span><span>{r.bf}</span><span>{r.fours}</span><span>{r.sixes}</span><span>{r.bf ? (r.runs * 100 / r.bf).toFixed(0) : "0"}</span></div>)}
+        {card.batting.map(r => { const onField = inningsOpen && shownInnings === liveInn && (r.id === card.now.striker || r.id === card.now.nonStriker); return <div className={`mc-row ${onField ? "mc-batting" : ""}`} key={r.id}><span><b>{onField && r.id === card.now.striker && <Bat title="On strike"/>}{name(r.id)}{onField && r.id === card.now.striker ? "*" : ""}</b><small>{r.how}</small></span><span><b>{r.runs}</b></span><span>{r.bf}</span><span>{r.fours}</span><span>{r.sixes}</span><span>{r.bf ? (r.runs * 100 / r.bf).toFixed(0) : "0"}</span></div> })}
         <div className="mc-foot">Extras {card.extras.wd + card.extras.nb + card.extras.b + card.extras.lb} <small>(wd {card.extras.wd}, nb {card.extras.nb}, b {card.extras.b}, lb {card.extras.lb})</small></div>
         <div className="mc-foot"><b>Total {totals(shownInnings).runs}/{totals(shownInnings).wkts}</b> <small>({ov(totals(shownInnings).legal)} overs)</small></div>
         {card.yetToBat.length > 0 && <div className="mc-foot"><small>Yet to bat: {card.yetToBat.map(p => p.name).join(", ")}</small></div>}
@@ -149,8 +184,9 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
       </div>
     </>)}
 
-    {shownView === "Overs" && <div className="admin-card score">{card.overs.length === 0 ? <p className="muted">No balls bowled yet.</p> : card.overs.map(([o, list]) => <div className="over-line" key={o}>
-      <span className="over-no">Over {Number(o) + 1}<small>{name(list[0].bowler_id)} · {list.reduce((s, b) => s + b.runs_off_bat + b.extra_runs, 0)} runs</small></span>
+    {shownView === "Overs" && <div className="admin-card score">{card.overs.length === 0 ? <p className="muted">No balls bowled yet.</p> : card.overs.map(([o, list]) => <div className="over-line mc-over-line" key={o}>
+      <span className="over-no">Over {Number(o) + 1}<small>{name(list[0].bowler_id)}</small></span>
+      <span className="mc-over-runs">{(() => { const r = list.reduce((s, b) => s + b.runs_off_bat + b.extra_runs, 0); const w = list.filter(b => b.wicket_type && b.extra_type !== "retired").length; return <>{r} run{r === 1 ? "" : "s"}{w > 0 && <em>{w} wkt{w === 1 ? "" : "s"}</em>}</> })()}</span>
       <div className="ball-chips">{list.map(b => <span key={b.id} className={`ball-chip ${b.wicket_type ? "is-w" : b.runs_off_bat >= 4 ? "is-b" : ""}`} title={`${ballDescription(b)}${b.wicket_type ? ` — ${name(b.player_out_id)} out${b.fielder_id ? `, ${name(b.fielder_id)}` : ""}` : ""}`}>{label(b)}</span>)}</div>
     </div>)}</div>}
   </Shell>

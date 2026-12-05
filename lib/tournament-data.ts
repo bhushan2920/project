@@ -1,10 +1,13 @@
 import { supabase } from "@/lib/supabase"
+import { creaseAfter } from "@/lib/ball-label"
 
 export type TeamRow = { name: string; short: string; color: string; captain: string; players: number; played: number; won: number; lost: number; tied: number; nrr: string; pts: number }
 export type FixtureStatus = "LIVE" | "UPCOMING" | "RESULT"
 export type FixtureRow = {
   id: string; a: string; b: string; score: string; chase: string; over: string; status: FixtureStatus; note: string
   date: string; day: string; time: string; stage: string; aOvers: string; bOvers: string; aBatting: boolean
+  /** Live matches: who is batting / bowling right now (null name = new batter coming in). */
+  crease?: { striker: string | null; nonStriker: string | null; bowler: string | null; ballsLeftInOver: number; overDone: boolean } | null
 }
 export type LeaderRow = { name: string; team: string; value: string; sub: string; trend: string }
 export type Awards = {
@@ -115,6 +118,27 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
     } as TeamRow & { _nrr: number }
   }).sort((x: any, y: any) => y.pts - x.pts || y._nrr - x._nrr)
 
+  // live matches: the latest delivery tells who is at the crease
+  const liveIds = (matchesRes.data ?? []).filter((m: any) => m.status === "live").map((m: any) => m.id)
+  const lastBall = new Map<string, any>()
+  if (liveIds.length) {
+    const { data: recent } = await supabase.from("balls")
+      .select("match_id,innings,striker_id,non_striker_id,bowler_id,runs_off_bat,extra_type,extra_runs,wicket_type,player_out_id")
+      .in("match_id", liveIds).order("id", { ascending: false }).limit(10 * liveIds.length)
+    for (const b of recent ?? []) if (!lastBall.has(b.match_id)) lastBall.set(b.match_id, b)
+  }
+  const playerName = new Map<string, string>((playersAll.data ?? []).map((p: any) => [p.id, p.name]))
+  const creaseFor = (m: any): FixtureRow["crease"] => {
+    const last = lastBall.get(m.id)
+    if (!last) return null
+    const legalBalls = (inningsRes.data ?? []).find((r: any) => r.match_id === m.id && r.innings === last.innings)?.legal_balls ?? 0
+    if (legalBalls >= (last.innings > 2 ? 6 : m.overs * 6)) return null // innings over
+    const c = creaseAfter(last, legalBalls)
+    const overDone = legalBalls % 6 === 0
+    return { striker: c.striker && (playerName.get(c.striker) ?? null), nonStriker: c.nonStriker && (playerName.get(c.nonStriker) ?? null),
+      bowler: overDone ? null : playerName.get(last.bowler_id) ?? null, ballsLeftInOver: overDone ? 6 : 6 - (legalBalls % 6), overDone }
+  }
+
   const innings = (inningsRes.data ?? []).filter((r: any) => r.innings === 1 || r.innings === 2) // super over shown via result note
   const fixtures: FixtureRow[] = matchesRes.data!.map((m: any) => {
     const a = teamsById.get(m.team_a)?.name ?? "TBD"
@@ -134,6 +158,7 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
       score: ia ? `${ia.runs}/${ia.wickets}` : "—", chase: ib ? `${ib.runs}/${ib.wickets}` : "—",
       aOvers: ia ? formatOvers(ia.legal_balls) : "0.0", bOvers: ib ? formatOvers(ib.legal_balls) : "0.0",
       aBatting: current ? current.batting_team === m.team_a : m.batting_first === m.team_a,
+      crease: status === "LIVE" ? creaseFor(m) : null,
     }
   })
 

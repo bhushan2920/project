@@ -1,7 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { ArrowLeftRight, Flag, Play, RotateCcw, Trash2, Trophy, X } from "lucide-react"
+import { ArrowLeftRight, Flag, ListOrdered, Play, RotateCcw, Trash2, Trophy, X } from "lucide-react"
+import MatchCentre from "@/components/match-centre"
 import { supabase } from "@/lib/supabase"
 import type { Profile } from "@/lib/auth"
 import { ballDescription, ballLabel } from "@/lib/ball-label"
@@ -37,13 +38,33 @@ const NEEDS_FIELDER: WicketType[] = ["caught", "run_out", "stumped"]
 const WICKETS_FOR: Record<ExtraType, WicketType[]> = {
   // retired out only from "Normal": it is then saved as a retirement (not a ball), never as a delivery
   none: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field"],
-  bye: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field"],
-  legbye: ["bowled", "caught", "lbw", "run_out", "stumped", "hit_wicket", "obstructing_field"],
+  // byes / leg-byes are runs taken after the ball: only a run out (or obstruction) can happen
+  bye: ["run_out", "obstructing_field"],
+  legbye: ["run_out", "obstructing_field"],
   wide: ["stumped", "run_out", "hit_wicket", "obstructing_field"],
   noball: ["run_out", "obstructing_field"],
   retired: ["retired_out"],
 }
 const STRIKER_ONLY: WicketType[] = ["bowled", "caught", "lbw", "stumped", "hit_wicket"]
+/** The ball is dead at once: no runs can be scored on it (a wide still gives its 1 penalty run). */
+const DEAD_BALL_WICKETS: WicketType[] = ["bowled", "caught", "lbw", "stumped", "hit_wicket"]
+
+/**
+ * Which numbers on the run pad are possible for this delivery (same rules as the database trigger).
+ * Returns the allowed values and, for the others, why not.
+ */
+function allowedRuns(extra: ExtraType, wicket: WicketType | null): { ok: number[]; why: string } {
+  if (wicket && DEAD_BALL_WICKETS.includes(wicket)) return { ok: [0], why: `No runs can be scored when the batter is ${WICKETS.find(w => w[0] === wicket)?.[1].toLowerCase()} — the ball is dead.` }
+  if (wicket === "run_out" || wicket === "obstructing_field") {
+    // a boundary ends the ball, so a run out can only follow runs that were run
+    return extra === "bye" || extra === "legbye" ? { ok: [1, 2, 3], why: "Run out off byes: only the runs completed (1–3)." }
+      : extra === "wide" ? { ok: [0, 1, 2, 3], why: "Run out off a wide: only the extra runs completed (0–3)." }
+      : { ok: [0, 1, 2, 3, 5], why: "A run out cannot happen on a boundary (4 or 6). Tap the runs completed." }
+  }
+  if (extra === "wide") return { ok: [0, 1, 2, 3, 4], why: "A wide gives at most 4 extra runs (a wide that goes for four)." }
+  if (extra === "bye" || extra === "legbye") return { ok: [1, 2, 3, 4, 5], why: "Byes / leg-byes: 1 to 5 runs (6 is only possible off the bat)." }
+  return { ok: [0, 1, 2, 3, 4, 5, 6], why: "" }
+}
 
 const isLegal = (b: Pick<Ball, "extra_type">) => b.extra_type !== "wide" && b.extra_type !== "noball" && b.extra_type !== "retired"
 const overs = (legal: number) => `${Math.floor(legal / 6)}.${legal % 6}`
@@ -61,13 +82,20 @@ function afterBall(b: Pick<Ball, "striker_id" | "non_striker_id" | "bowler_id" |
   return { striker, nonStriker, bowler }
 }
 
-export default function ScorePanel({ profile, onChanged }: { profile: Profile; onChanged: () => void }) {
+export default function ScorePanel({ profile, onChanged, selectedId: openId, onSelect }: {
+  profile: Profile; onChanged: () => void
+  /** The match being scored; kept by the page (in the address) so a refresh comes back to it. */
+  selectedId?: string | null; onSelect?: (id: string | null) => void
+}) {
   const isAdmin = profile.role === "admin"
   const dlg = useDialog()
   const [matches, setMatches] = useState<Match[]>([])
   const [teams, setTeams] = useState<Team[]>([])
   const [players, setPlayers] = useState<Player[]>([])
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [ownId, setOwnId] = useState<string | null>(null)
+  const selectedId = onSelect ? (openId ?? null) : ownId
+  const setSelectedId = onSelect ?? setOwnId
+  const [showCard, setShowCard] = useState(false) // full scorecard dialog
   const [balls, setBalls] = useState<Ball[]>([])
   const [innings, setInnings] = useState<Inn>(1)
   const [schemaOld, setSchemaOld] = useState(false)
@@ -118,6 +146,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
 
   useEffect(() => { loadMatches() }, [loadMatches])
   const match = matches.find(m => m.id === selectedId) ?? null
+  useEffect(() => { if (match) setToss({ toss_winner: match.toss_winner ?? "", batting_first: match.batting_first ?? "" }) }, [match?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // When a match is opened: load its balls, jump to the latest innings and restore who is batting/bowling.
   useEffect(() => {
@@ -154,6 +183,8 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   const battingTeam = battingOf(innings)
   const superOver = match?.tie_resolution === "super_over"
   const soCount = superOver ? (match?.super_overs || 1) : 0
+  // a super over that no longer exists (tie undone): go back to the 2nd innings
+  useEffect(() => { if (match && innings > 2 + 2 * soCount) { setInnings(2); restoreFrom(balls, 2) } }, [match, soCount]) // eslint-disable-line react-hooks/exhaustive-deps
   const fieldingTeam = match && battingTeam ? (battingTeam === match.team_a ? match.team_b : match.team_a) : null
   const inningsBalls = useMemo(() => balls.filter(b => b.innings === innings), [balls, innings])
   const summary = (inn: Inn) => {
@@ -203,6 +234,7 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
     if (!retiring && wicket && !WICKETS_FOR[extra].includes(wicket)) return setError(`A batter cannot be ${WICKETS.find(w => w[0] === wicket)?.[1].toLowerCase()} off a ${EXTRAS.find(e => e[0] === extra)?.[1].toLowerCase()}.`)
     if (!retiring && wicket && STRIKER_ONLY.includes(wicket) && outId !== striker) return setError("Only the striker can be out that way.")
     if ((extra === "bye" || extra === "legbye") && runs === 0) return setError("Byes / leg-byes need at least 1 run.")
+    if (!retiring) { const a = allowedRuns(extra, wicket); if (!a.ok.includes(runs)) return setError(a.why || "Those runs are not possible on this delivery.") }
     if (!retiring && bowlerLegal(bowler) >= bowlerMax && extra !== "wide" && extra !== "noball") return setError(innings > 2 ? "In a super over a bowler bowls only one over." : "This bowler has bowled the maximum overs.")
     if ((wicket === "caught" || wicket === "stumped") && !fielder) return setError(wicket === "caught" ? "Choose who took the catch — it counts toward their fielding points." : "Choose the wicket-keeper.")
     const ball: Omit<Ball, "id"> = retiring
@@ -246,7 +278,9 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   const removeBall = async (b: Ball) => {
     if (!(await dlg.confirm({ title: `Delete ball ${b.over_no}.${b.ball_no} (${ballLabel(b)})?`, message: <>{ballDescription(b)}. The score, overs and player stats are recalculated.</>, confirmLabel: "Delete ball", tone: "danger" }))) return
     if (await run(() => supabase!.from("balls").delete().eq("id", b.id))) {
-      const list = await loadBalls(b.match_id); restoreFrom(list, innings); onChanged()
+      // the database may have cancelled a super over (the tie is gone): reload the match too
+      const [list] = await Promise.all([loadBalls(b.match_id), loadMatches()])
+      restoreFrom(list, innings); onChanged()
     }
   }
   const undo = () => { const last = inningsBalls[inningsBalls.length - 1]; if (last) removeBall(last) }
@@ -377,18 +411,22 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
   const recentOvers = Object.entries(overGroups).sort((a, b) => Number(b[0]) - Number(a[0])).slice(0, 4)
 
   return <div className="admin score">
+    {showCard && <MatchCentre matchId={match.id} onClose={() => setShowCard(false)}/>}
     {header}
     <div className="innings-switch">
       {[1, 2, ...Array.from({ length: soCount * 2 }, (_, k) => k + 3)].map(i => { const locked = i > 1 && !isDone(i - 1) && !balls.some(b => b.innings === i) && !(i % 2 === 1 && i > 2); return <button key={i} disabled={locked} title={locked ? "Available when the previous innings ends" : undefined} className={innings === i ? "active" : ""} onClick={() => { setInnings(i); restoreFrom(balls, i) }}>{innLabel(i)}</button> })}
     </div>
 
-    <div className="score-board">
+    <div className="score-board clickable" role="button" tabIndex={0} title="Open the full scorecard" onClick={() => setShowCard(true)} onKeyDown={e => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setShowCard(true))}>
       <div><small>{teamName(battingTeam)} batting</small><strong>{cur.runs}<span>/{cur.wickets}</span></strong><small>{overs(cur.legal)} / {quota / 6} over{quota === 6 ? "" : "s"}{innings > 2 ? " · super over" : ""}</small></div>
+      <span className="score-board-open"><ListOrdered size={14}/> Scorecard</span>
       <div className="score-side">
         {target !== null ? <><small>Target {target}</small><b>{Math.max(0, target - cur.runs)} needed</b><small>from {Math.max(0, quota - cur.legal)} balls</small></>
           : <><small>Run rate</small><b>{cur.legal ? (cur.runs / (cur.legal / 6)).toFixed(2) : "0.00"}</b></>}
       </div>
     </div>
+
+    {!inningsOver && maxWickets > 1 && cur.wickets === maxWickets - 1 && <div className="last-wkt"><span className="last-wkt-warn">Last wicket</span><span>Last pair at the crease — the next wicket ends the innings.</span></div>}
 
     {notice && <div className="admin-msg ok"><span>{notice}</span><button onClick={() => setNotice(null)} aria-label="Dismiss"><X size={14}/></button></div>}
     {thisOver.length > 0 && <div className="this-over"><small>This over</small>{thisOver.map(b => <span key={b.id} title={ballDescription(b)} className={`ball-chip ${b.wicket_type ? "is-w" : b.runs_off_bat >= 4 ? "is-b" : ""}`}>{ballLabel(b)}</span>)}</div>}
@@ -450,7 +488,10 @@ export default function ScorePanel({ profile, onChanged }: { profile: Profile; o
         <div className="score-hint">{wicket === "retired_out" ? "Retired out happens between deliveries — it is NOT a ball and adds no runs. Pick the batter who retired, then save." : extra === "wide" ? "Wide: 1 run added automatically. Tap extra runs taken (usually 0)." : extra === "noball" ? "No-ball: 1 run added automatically. Tap runs scored off the bat." : extra === "bye" || extra === "legbye" ? "Tap runs taken as byes." : wicket ? "Tap runs completed before the wicket (usually 0)." : "Tap runs scored off the bat."}</div>
         {wicket === "retired_out"
           ? <button className="btn-primary wide" disabled={busy || !outId} onClick={() => record(0)}>Record retirement (not a ball)</button>
-          : <div className="run-pad">{[0, 1, 2, 3, 4, 5, 6].map(n => <button key={n} disabled={busy} className={n === 4 || n === 6 ? "boundary" : ""} onClick={() => record(n)}>{n}</button>)}</div>}
+          : <>{(() => { const a = allowedRuns(extra, wicket); return <>
+              <div className="run-pad">{[0, 1, 2, 3, 4, 5, 6].map(n => <button key={n} disabled={busy || !a.ok.includes(n)} title={a.ok.includes(n) ? undefined : a.why} className={n === 4 || n === 6 ? "boundary" : ""} onClick={() => record(n)}>{n}</button>)}</div>
+              {a.ok.length < 7 && a.why && <p className="hint run-rule">{a.why}</p>}
+            </> })()}</>}
       </div>
     </>}
 

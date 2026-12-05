@@ -29,3 +29,25 @@ export function ballDescription(b: BallLike) {
   if (b.wicket_type) parts.push(`wicket (${HOW[b.wicket_type] ?? b.wicket_type})`)
   return parts.join(", ")
 }
+
+type CreaseBall = BallLike & { striker_id: string; non_striker_id: string; player_out_id: string | null }
+
+/**
+ * The two batters at the crease after `last`, given how many legal balls the innings has had (including `last`).
+ * null = a new batter is still to come in (the previous one was out or retired).
+ */
+export function creaseAfter(last: CreaseBall | undefined, legalBalls: number): { striker: string | null; nonStriker: string | null } {
+  if (!last) return { striker: null, nonStriker: null }
+  let s: string | null = last.striker_id, ns: string | null = last.non_striker_id
+  if (last.extra_type !== "retired") {
+    // runs the batters ran: off the bat, byes / leg-byes, and extra runs on top of the wide / no-ball penalty
+    const ran = last.runs_off_bat + (last.extra_type === "bye" || last.extra_type === "legbye" ? last.extra_runs : last.extra_type === "wide" || last.extra_type === "noball" ? last.extra_runs - 1 : 0)
+    const boundary = last.runs_off_bat === 4 || last.runs_off_bat === 6 // not run: no change of ends
+    if (!boundary && ran % 2 === 1) [s, ns] = [ns, s]
+    const legalBall = last.extra_type !== "wide" && last.extra_type !== "noball"
+    if (legalBall && legalBalls > 0 && legalBalls % 6 === 0) [s, ns] = [ns, s] // over finished: ends swap
+  }
+  if (last.player_out_id === s) s = null
+  if (last.player_out_id === ns) ns = null
+  return { striker: s, nonStriker: ns }
+}

@@ -58,9 +58,7 @@ alter table public.tournaments add column if not exists is_featured boolean not 
 create unique index if not exists tournaments_one_featured on public.tournaments (is_featured) where is_featured;
 alter table public.tournaments drop constraint if exists tournaments_featured_public;
 alter table public.tournaments add constraint tournaments_featured_public check (not is_featured or is_public);
--- hidden tournaments are visible to admins only
-drop policy if exists tournaments_read_all on public.tournaments;
-create policy tournaments_read_all on public.tournaments for select using (is_public or public.is_admin());
+-- (who can read hidden tournaments: see "hidden tournaments" below)
 
 -- first tournament holds everything that already exists (only created when there are none yet)
 insert into public.tournaments (name, season)
@@ -84,6 +82,32 @@ alter table public.teams drop constraint if exists teams_short_name_key;
 create unique index if not exists teams_tournament_name_uq on public.teams(tournament_id, name);
 create unique index if not exists teams_tournament_short_uq on public.teams(tournament_id, short_name);
 create index if not exists matches_tournament_idx on public.matches(tournament_id, scheduled_at);
+
+-- ---------- hidden tournaments: hide their teams, players, matches and balls too ----------
+-- Visible = the tournament is public, or the caller is staff (admin or referee).
+create or replace function public.tournament_visible(p_tournament_id uuid)
+returns boolean language sql stable security definer set search_path = ''
+as $$ select exists (select 1 from public.tournaments t where t.id = p_tournament_id and t.is_public)
+          or exists (select 1 from public.profiles p where p.id = (select auth.uid())) $$;
+revoke all on function public.tournament_visible(uuid) from public;
+grant execute on function public.tournament_visible(uuid) to anon, authenticated;
+
+drop policy if exists tournaments_read_all on public.tournaments;
+create policy tournaments_read_all on public.tournaments for select
+  using (is_public or exists (select 1 from public.profiles p where p.id = (select auth.uid())));
+drop policy if exists teams_read_all on public.teams;
+create policy teams_read_all on public.teams for select using (public.tournament_visible(tournament_id));
+drop policy if exists matches_read_all on public.matches;
+create policy matches_read_all on public.matches for select using (public.tournament_visible(tournament_id));
+drop policy if exists players_read_all on public.players;
+create policy players_read_all on public.players for select
+  using (public.tournament_visible((select t.tournament_id from public.teams t where t.id = team_id)));
+drop policy if exists balls_read_all on public.balls;
+create policy balls_read_all on public.balls for select
+  using (public.tournament_visible((select m.tournament_id from public.matches m where m.id = match_id)));
+drop policy if exists referees_read_all on public.match_referees;
+create policy referees_read_all on public.match_referees for select
+  using (public.tournament_visible((select m.tournament_id from public.matches m where m.id = match_id)));
 
 -- both teams of a match must be from the match's tournament
 create or replace function public.matches_check_tournament()
@@ -131,6 +155,7 @@ declare
   is_legal boolean := new.extra_type not in ('wide','noball','retired');
   prev_bowler uuid;
   bowler_max int; bowler_used int;
+  dead_ball_extras int;
 begin
   select * into m from public.matches where id = new.match_id;
   if m.status <> 'live' then raise exception 'Match is not live. Start the match first.'; end if;
@@ -219,7 +244,25 @@ begin
     if new.wicket_type in ('caught','stumped') and new.fielder_id is null then
       raise exception '% needs the fielder (catch credit / keeper).', initcap(new.wicket_type);
     end if;
+    -- bowled / caught / lbw / stumped / hit wicket: the ball is dead, no runs (a wide keeps its 1 penalty)
+    dead_ball_extras := case when new.extra_type = 'wide' then 1 else 0 end;
+    if new.wicket_type in ('bowled','caught','lbw','stumped','hit_wicket')
+       and (new.runs_off_bat <> 0 or new.extra_runs <> dead_ball_extras) then
+      raise exception 'No runs can be scored when the batter is %: the ball is dead.', replace(new.wicket_type, '_', ' ');
+    end if;
+    if new.extra_type in ('bye','legbye') and new.wicket_type not in ('run_out','obstructing_field') then
+      raise exception 'Off byes / leg-byes a batter can only be run out (or obstructing the field).';
+    end if;
+    -- a boundary ends the ball, so nobody can be run out on it
+    if new.wicket_type in ('run_out','obstructing_field')
+       and (new.runs_off_bat in (4, 6) or (new.extra_type = 'wide' and new.extra_runs > 4) or (new.extra_type in ('bye','legbye') and new.extra_runs > 3)) then
+      raise exception 'A run out cannot happen on a boundary. Record only the runs completed.';
+    end if;
   end if;
+  -- the most runs one delivery can give
+  if new.runs_off_bat > 6 then raise exception 'At most 6 runs off the bat.'; end if;
+  if new.extra_type = 'wide' and new.extra_runs > 5 then raise exception 'A wide gives at most 5 runs (1 + 4).'; end if;
+  if new.extra_type in ('bye','legbye') and new.extra_runs > 5 then raise exception 'Byes / leg-byes: at most 5 runs.'; end if;
   if new.fielder_id is not null and (select team_id from public.players where id = new.fielder_id) is distinct from fld then
     raise exception 'The fielder must belong to the fielding team.';
   end if;
@@ -320,8 +363,11 @@ begin
   if not found then return; end if;
   select * into o from public.match_outcome(p_match_id);
   -- a correction broke the tie: forget the tie decision
+  -- (also clears the "Super over N in progress" note, which is no longer true)
   if m.tie_resolution is not null and not o.main_tied then
-    update public.matches set tie_resolution = null, super_overs = 0 where id = p_match_id;
+    update public.matches set tie_resolution = null, super_overs = 0,
+      result_note = case when m.status = 'live' then null else m.result_note end
+      where id = p_match_id;
   end if;
   -- a completed match whose deciding ball was deleted goes back to live
   if m.status = 'completed' and not o.done and exists (select 1 from public.balls where match_id = p_match_id) then
@@ -433,6 +479,10 @@ begin
     perform public.renumber_innings(r.match_id, r.innings);
   end loop;
 end $fix$;
+
+-- ---------- one-time fix: live matches still showing a super-over note after the tie was undone ----------
+update public.matches set result_note = null
+  where status = 'live' and tie_resolution is null and result_note like 'Super over%in progress';
 
 -- ---------- stats views (same columns as before; super over excluded) ----------
 create or replace view public.innings_totals with (security_invoker=true) as
