@@ -1,14 +1,16 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { X } from "lucide-react"
+import { Award, Download, Share2, X } from "lucide-react"
+import { renderScorecard, shareOrDownload } from "@/lib/scorecard-image"
+import { chosenAwards, oversText, performance, playerLines } from "@/lib/match-awards"
 import { supabase } from "@/lib/supabase"
 import { teamColor } from "@/lib/tournament-data"
 import { ballDescription, ballLabel, creaseAfter } from "@/lib/ball-label"
 
 type Team = { id: string; name: string; short_name: string }
 type Player = { id: string; team_id: string; name: string; is_captain: boolean; is_vice_captain: boolean }
-type Match = { id: string; team_a: string; team_b: string; scheduled_at: string; overs: number; stage: string; status: "upcoming" | "live" | "completed"; toss_winner: string | null; batting_first: string | null; winner_team_id: string | null; result_note: string | null; umpire?: string | null; tie_resolution?: string | null }
+type Match = { id: string; team_a: string; team_b: string; scheduled_at: string; overs: number; stage: string; status: "upcoming" | "live" | "completed"; toss_winner: string | null; batting_first: string | null; winner_team_id: string | null; result_note: string | null; umpire?: string | null; tie_resolution?: string | null; player_of_match?: string | null; best_batter?: string | null; best_bowler?: string | null }
 type Inn = number // 1, 2 main innings; super over k = 2k+1 and 2k+2
 type Ball = { id: number; innings: Inn; over_no: number; ball_no: number; striker_id: string; non_striker_id: string; bowler_id: string; runs_off_bat: number; extra_type: string; extra_runs: number; wicket_type: string | null; player_out_id: string | null; fielder_id: string | null }
 type View = "Scorecard" | "Squads" | "Overs"
@@ -30,6 +32,8 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
   const [view, setView] = useState<View | null>(null)
   const [innings, setInnings] = useState<Inn | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [imgBusy, setImgBusy] = useState<null | "share" | "download">(null)
+  const [imgMsg, setImgMsg] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     if (!supabase) return
@@ -141,6 +145,30 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
   const ballsLeftInOver = overDone ? 6 : 6 - (lt.legal % 6)
   const status = match.status === "completed" ? "RESULT" : match.status.toUpperCase()
 
+  /** Builds the scorecard image and shares it (phones) or downloads it. */
+  const makeImage = async (share: boolean) => {
+    setImgBusy(share ? "share" : "download"); setImgMsg(null)
+    try {
+      const { potm, bat, bowl } = chosenAwards(playerLines(balls, players), players, { potm: match.player_of_match, bat: match.best_batter, bowl: match.best_bowler })
+      const sn = (id: string) => team(id)?.short_name ?? ""
+      const awards = [
+        potm && { label: "Player of the match", name: potm.name, detail: [sn(potm.team_id), performance(potm)].filter(Boolean).join(" · ") },
+        bat && { label: "Best batter", name: bat.name, detail: [sn(bat.team_id), bat.balls || bat.runs ? `${bat.runs}${bat.out ? "" : "*"} (${bat.balls})` : ""].filter(Boolean).join(" · ") },
+        bowl && { label: "Best bowler", name: bowl.name, detail: [sn(bowl.team_id), bowl.legal ? `${bowl.wickets}/${bowl.conceded} (${oversText(bowl.legal)} ov)` : ""].filter(Boolean).join(" · ") },
+      ].filter(Boolean) as { label: string; name: string; detail: string }[]
+      const blob = await renderScorecard({
+        title: `${team(match.team_a)?.name} vs ${team(match.team_b)?.name}`,
+        when: `${new Date(match.scheduled_at).toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} · ${match.overs} overs`,
+        umpire: match.umpire, result: match.result_note ?? chaseInfo ?? (match.status === "live" ? "Match in progress" : ""),
+        teams, players, balls, battingIn, superOvers: soCount, awards,
+      })
+      const file = `${team(match.team_a)?.short_name ?? "A"}-vs-${team(match.team_b)?.short_name ?? "B"}-summary.png`.replace(/\s+/g, "")
+      const how = await shareOrDownload(blob, file, `${team(match.team_a)?.name} vs ${team(match.team_b)?.name}`, share)
+      setImgMsg(how === "shared" ? "Shared." : how === "downloaded" ? `Saved as ${file}` : null)
+    } catch (e) { setImgMsg(e instanceof Error ? e.message : "Could not create the image.") }
+    finally { setImgBusy(null) }
+  }
+
   return <Shell onClose={onClose}>
     <div className="mc-meta"><span className={`status ${status.toLowerCase()}`}>{status === "LIVE" && <i/>}{status}</span><span>{new Date(match.scheduled_at).toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} · {match.overs} overs</span>{match.umpire && <span>Umpire: {match.umpire}</span>}</div>
     <div className="mc-teams">{[match.team_a, match.team_b].map((id, i) => { const t = team(id); const c = teamColor(t?.short_name ?? "", i); return <div className="mc-team" key={id}>
@@ -160,6 +188,36 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
 
     {inningsOpen && allOut > 1 && lt.wkts === allOut - 1 && <div className="last-wkt"><span className="last-wkt-warn">Last wicket</span><span>{team(battingIn(liveInn))?.name ?? "The batting side"} — last pair at the crease. The next wicket ends the innings.</span></div>}
 
+    {match.status === "completed" && (match.player_of_match || match.best_batter || match.best_bowler) && (() => {
+      // only what the admin has chosen is shown
+      const lines = playerLines(balls, players)
+      const { potm, bat, bowl } = chosenAwards(lines, players, { potm: match.player_of_match, bat: match.best_batter, bowl: match.best_bowler })
+      const short = (id: string) => team(id)?.short_name ?? ""
+      return <div className="mc-awards">
+        {potm && <div className="mc-award potm">
+          <span className="mc-award-icon"><Award size={18}/></span>
+          <small>Player of the match</small>
+          <b>{potm.name}</b><em>{short(potm.team_id)}{performance(potm) ? ` · ${performance(potm)}` : ""}</em>
+        </div>}
+        {bat && <div className="mc-award bat">
+          <span className="mc-award-icon">🏏</span>
+          <small>Best batter</small>
+          <b>{bat.name}</b><em>{short(bat.team_id)}{bat.balls || bat.runs ? <> · <strong>{bat.runs}{bat.out ? "" : "*"}</strong> ({bat.balls}){bat.fours || bat.sixes ? ` · ${bat.fours}×4 ${bat.sixes}×6` : ""}</> : null}</em>
+        </div>}
+        {bowl && <div className="mc-award bowl">
+          <span className="mc-award-icon">🎯</span>
+          <small>Best bowler</small>
+          <b>{bowl.name}</b><em>{short(bowl.team_id)}{bowl.legal ? <> · <strong>{bowl.wickets}/{bowl.conceded}</strong> ({oversText(bowl.legal)} ov)</> : null}</em>
+        </div>}
+      </div>
+    })()}
+
+    {balls.length > 0 && <div className="mc-share">
+      <button className="btn-ghost" disabled={!!imgBusy} onClick={() => makeImage(false)}><Download size={15}/> {imgBusy === "download" ? "Creating…" : "Download image"}</button>
+      <button className="btn-primary" disabled={!!imgBusy} onClick={() => makeImage(true)}><Share2 size={15}/> {imgBusy === "share" ? "Creating…" : "Share summary"}</button>
+      {imgMsg && <small className="muted">{imgMsg}</small>}
+    </div>}
+
     <div className="admin-tabs mc-tabs">{(["Scorecard", "Squads", "Overs"] as View[]).map(v => <button key={v} className={shownView === v ? "active" : ""} onClick={() => setView(v)}>{v}</button>)}</div>
 
     {shownView !== "Squads" && t1.any && <div className="innings-switch">{[1, 2, ...Array.from({ length: soCount * 2 }, (_, k) => k + 3)].map(i => <button key={i} disabled={!totals(i).any} className={shownInnings === i ? "active" : ""} onClick={() => setInnings(i)}>{team(battingIn(i))?.short_name ?? ""} {i > 2 ? `SO${soCount > 1 ? Math.floor((i - 1) / 2) : ""}` : "innings"}</button>)}</div>}
@@ -169,6 +227,7 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
       {players.filter(p => p.team_id === id).sort((a, b) => Number(b.is_captain) - Number(a.is_captain) || Number(b.is_vice_captain) - Number(a.is_vice_captain)).map(p => <div className="mc-player" key={p.id}>{p.name}{p.is_captain && <em className="tag">C</em>}{p.is_vice_captain && <em className="tag vc">VC</em>}</div>)}
       {players.every(p => p.team_id !== id) && <p className="muted">No players listed.</p>}
     </div>)}</div>}
+
 
     {shownView === "Scorecard" && (!t1.any ? <p className="muted">No balls bowled yet.</p> : <>
       <div className="admin-card mc-table">

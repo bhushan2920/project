@@ -1,5 +1,6 @@
 import { supabase } from "@/lib/supabase"
 import { creaseAfter } from "@/lib/ball-label"
+import { chosenAwards, oversText, performance, playerLines } from "@/lib/match-awards"
 
 export type TeamRow = { name: string; short: string; color: string; captain: string; players: number; played: number; won: number; lost: number; tied: number; nrr: string; pts: number }
 export type FixtureStatus = "LIVE" | "UPCOMING" | "RESULT"
@@ -8,6 +9,11 @@ export type FixtureRow = {
   date: string; day: string; time: string; stage: string; aOvers: string; bOvers: string; aBatting: boolean
   /** Live matches: who is batting / bowling right now (null name = new batter coming in). */
   crease?: { striker: string | null; nonStriker: string | null; bowler: string | null; ballsLeftInOver: number; overDone: boolean } | null
+  /** Completed matches: player of the match ("Aathav T", "70* (33) · 1/4"). */
+  potm?: { name: string; team: string; line: string } | null
+  /** Completed matches: best batter / bowler of the whole match. */
+  bestBat?: { name: string; line: string } | null
+  bestBowl?: { name: string; line: string } | null
 }
 export type LeaderRow = { name: string; team: string; value: string; sub: string; trend: string }
 export type Awards = {
@@ -127,6 +133,33 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
       .in("match_id", liveIds).order("id", { ascending: false }).limit(10 * liveIds.length)
     for (const b of recent ?? []) if (!lastBall.has(b.match_id)) lastBall.set(b.match_id, b)
   }
+  // completed matches: the balls give the player of the match
+  const doneIds = (matchesRes.data ?? []).filter((m: any) => m.status === "completed").map((m: any) => m.id)
+  const ballsByMatch = new Map<string, any[]>()
+  if (doneIds.length) {
+    // the server returns at most 1000 rows per request: read page by page
+    for (let from = 0; ; from += 1000) {
+      const { data: page, error } = await supabase.from("balls")
+        .select("match_id,innings,striker_id,bowler_id,runs_off_bat,extra_type,extra_runs,wicket_type,player_out_id,fielder_id")
+        .in("match_id", doneIds).lte("innings", 2).order("id").range(from, from + 999)
+      if (error || !page?.length) break
+      for (const b of page) { const l = ballsByMatch.get(b.match_id) ?? []; l.push(b); ballsByMatch.set(b.match_id, l) }
+      if (page.length < 1000) break
+    }
+  }
+  const awardPlayers = (playersAll.data ?? []).map((p: any) => ({ id: p.id, name: p.name, team_id: p.team_id }))
+  const awardsFor = (m: any): Pick<FixtureRow, "potm" | "bestBat" | "bestBowl"> => {
+    // viewers only see awards the admin has chosen
+    if (!m.player_of_match && !m.best_batter && !m.best_bowler) return { potm: null, bestBat: null, bestBowl: null }
+    const lines = playerLines(ballsByMatch.get(m.id) ?? [], awardPlayers)
+    const { potm, bat, bowl } = chosenAwards(lines, awardPlayers, { potm: m.player_of_match, bat: m.best_batter, bowl: m.best_bowler })
+    const short = (teamId: string) => teamsById.get(teamId)?.short ?? ""
+    return {
+      potm: potm ? { name: potm.name, team: teamsById.get(potm.team_id)?.name ?? "", line: performance(potm) } : null,
+      bestBat: bat ? { name: bat.name, line: [bat.balls || bat.runs ? `${bat.runs}${bat.out ? "" : "*"} (${bat.balls})` : "", short(bat.team_id)].filter(Boolean).join(" · ") } : null,
+      bestBowl: bowl ? { name: bowl.name, line: [bowl.legal ? `${bowl.wickets}/${bowl.conceded} (${oversText(bowl.legal)} ov)` : "", short(bowl.team_id)].filter(Boolean).join(" · ") } : null,
+    }
+  }
   const playerName = new Map<string, string>((playersAll.data ?? []).map((p: any) => [p.id, p.name]))
   const creaseFor = (m: any): FixtureRow["crease"] => {
     const last = lastBall.get(m.id)
@@ -159,6 +192,7 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
       aOvers: ia ? formatOvers(ia.legal_balls) : "0.0", bOvers: ib ? formatOvers(ib.legal_balls) : "0.0",
       aBatting: current ? current.batting_team === m.team_a : m.batting_first === m.team_a,
       crease: status === "LIVE" ? creaseFor(m) : null,
+      ...(status === "RESULT" ? awardsFor(m) : {}),
     }
   })
 

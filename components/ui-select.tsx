@@ -89,7 +89,7 @@ export default function Select({ value, onChange, children, disabled, required, 
   const placeholder = !current || (current.value === "" && /^(select|choose)/i.test(current.label))
 
   return <span className={`ui-select ${open ? "open" : ""} ${disabled ? "is-disabled" : ""} ${className ?? ""}`}>
-    <button ref={btn} type="button" className={`ui-select-btn ${placeholder ? "placeholder" : ""}`} disabled={disabled} title={title}
+    <button ref={btn} type="button" className={`ui-select-btn ${placeholder ? "placeholder" : ""}`} disabled={disabled} title={title ?? current?.label}
       aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined} aria-label={ariaLabel}
       onClick={() => setOpen(o => !o)} onKeyDown={onKey}>
       <span className="ui-select-value">{current?.label ?? "Select"}</span>

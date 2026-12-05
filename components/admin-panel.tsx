@@ -1,9 +1,10 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { battingText, bowlingText, performance, playerLines, rankBatters, rankBowlers, rankForPotm, type AwardBall, type PlayerLine } from "@/lib/match-awards"
 import Select from "@/components/ui-select"
 import ActivityLog from "@/components/activity-log"
-import { CalendarPlus, Check, ChevronDown, Eye, EyeOff, Star, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
+import { Award, CalendarPlus, Check, ChevronDown, Eye, EyeOff, Star, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
 import { supabase } from "@/lib/supabase"
 import { teamColor, type Tournament } from "@/lib/tournament-data"
 import { useDialog } from "@/components/dialog"
@@ -14,7 +15,7 @@ type Match = {
   id: string; team_a: string; team_b: string; scheduled_at: string; overs: number; max_overs_per_bowler: number
   stage: "league" | "semi" | "final"; status: "upcoming" | "live" | "completed"
   toss_winner: string | null; batting_first: string | null; winner_team_id: string | null; result_note: string | null
-  umpire?: string | null; tie_resolution?: "shared" | "super_over" | null
+  umpire?: string | null; tie_resolution?: "shared" | "super_over" | null; player_of_match?: string | null; best_batter?: string | null; best_bowler?: string | null
 }
 type Profile = { id: string; name: string; role: "admin" | "referee" }
 type UserRow = { id: string; email: string | null; name: string | null; role: string | null }
@@ -102,7 +103,7 @@ export default function AdminPanel({ onChanged, tournamentId, tournaments, onTou
     {message && <div className={`admin-msg ${message.kind}`}><span>{message.text}</span><button onClick={() => setMessage(null)} aria-label="Dismiss"><X size={14}/></button></div>}
     {section === "Tournaments" && <TournamentsSection tournaments={tournaments} currentId={tournamentId} busy={busy} run={run} setBusy={setBusy} setMessage={setMessage} onTournamentsChanged={onTournamentsChanged} onSelect={onSelectTournament}/>}
     {section === "Teams" && <TeamsSection teams={teams} players={players} busy={busy || (tournaments.length > 0 && !tournamentId)} run={run} tournamentId={tournamentId}/>}
-    {section === "Matches" && <MatchesSection tournamentId={tournamentId} teams={teams} matches={matches} referees={referees} assignments={assignments} teamName={teamName} busy={busy} run={run}/>}
+    {section === "Matches" && <MatchesSection tournamentId={tournamentId} teams={teams} players={players} matches={matches} referees={referees} assignments={assignments} teamName={teamName} busy={busy} run={run}/>}
     {section === "Users" && <UsersSection profiles={profiles} busy={busy} run={run}/>}
     {section === "Log" && <ActivityLog tournaments={tournaments} currentTournamentId={tournamentId}/>}
   </div>
@@ -325,19 +326,28 @@ function TeamsSection({ teams, players, busy, run, tournamentId }: { teams: Team
 }
 
 /* ---------------- Matches ---------------- */
-type MatchForm = { id?: string; umpire: string; team_a: string; team_b: string; when: string; overs: number; max_overs_per_bowler: number; stage: Match["stage"]; status: Match["status"]; toss_winner: string; batting_first: string; winner_team_id: string; result_note: string; referees: string[] }
-const emptyMatch = (): MatchForm => ({ umpire: "", team_a: "", team_b: "", when: "", overs: 8, max_overs_per_bowler: 2, stage: "league", status: "upcoming", toss_winner: "", batting_first: "", winner_team_id: "", result_note: "", referees: [] })
+type MatchForm = { id?: string; umpire: string; team_a: string; team_b: string; when: string; overs: number; max_overs_per_bowler: number; stage: Match["stage"]; status: Match["status"]; toss_winner: string; batting_first: string; winner_team_id: string; result_note: string; referees: string[]; potm: string; bestBat: string; bestBowl: string }
+const emptyMatch = (): MatchForm => ({ umpire: "", team_a: "", team_b: "", when: "", overs: 8, max_overs_per_bowler: 2, stage: "league", status: "upcoming", toss_winner: "", batting_first: "", winner_team_id: "", result_note: "", referees: [], potm: "", bestBat: "", bestBowl: "" })
 
-function MatchesSection({ tournamentId, teams, matches, referees, assignments, teamName, busy, run }: { tournamentId: string | null; teams: Team[]; matches: Match[]; referees: Profile[]; assignments: { match_id: string; referee_id: string }[]; teamName: (id: string | null) => string; busy: boolean; run: RunFn }) {
+function MatchesSection({ tournamentId, teams, players, matches, referees, assignments, teamName, busy, run }: { tournamentId: string | null; teams: Team[]; players: Player[]; matches: Match[]; referees: Profile[]; assignments: { match_id: string; referee_id: string }[]; teamName: (id: string | null) => string; busy: boolean; run: RunFn }) {
   const dlg = useDialog()
   const [form, setForm] = useState<MatchForm | null>(null)
   const set = <K extends keyof MatchForm>(k: K, v: MatchForm[K]) => setForm(f => f ? { ...f, [k]: v } : f)
+  // balls of the match being edited, to rank players for the awards
+  const [awardLines, setAwardLines] = useState<PlayerLine[]>([])
+  useEffect(() => {
+    if (!form?.id || form.status !== "completed") { setAwardLines([]); return }
+    let cancelled = false
+    supabase!.from("balls").select("innings,striker_id,bowler_id,runs_off_bat,extra_type,extra_runs,wicket_type,player_out_id,fielder_id").eq("match_id", form.id).order("id")
+      .then(({ data }) => { if (!cancelled) setAwardLines(playerLines((data ?? []) as AwardBall[], players)) })
+    return () => { cancelled = true }
+  }, [form?.id, form?.status, players])
   const matchTeams = useMemo(() => teams.filter(t => form && (t.id === form.team_a || t.id === form.team_b)), [teams, form])
 
   const edit = (m: Match) => setForm({
     id: m.id, umpire: m.umpire ?? "", team_a: m.team_a, team_b: m.team_b, when: toLocalInput(m.scheduled_at), overs: m.overs, max_overs_per_bowler: m.max_overs_per_bowler,
     stage: m.stage, status: m.status, toss_winner: m.toss_winner ?? "", batting_first: m.batting_first ?? "", winner_team_id: m.winner_team_id ?? "",
-    result_note: m.result_note ?? "", referees: assignments.filter(a => a.match_id === m.id).map(a => a.referee_id),
+    result_note: m.result_note ?? "", potm: m.player_of_match ?? "", bestBat: m.best_batter ?? "", bestBowl: m.best_bowler ?? "", referees: assignments.filter(a => a.match_id === m.id).map(a => a.referee_id),
   })
 
   // a quick double tap on "Schedule match" must not create the match twice
@@ -358,6 +368,9 @@ function MatchesSection({ tournamentId, teams, matches, referees, assignments, t
       winner_team_id: form.status === "completed" ? (form.winner_team_id || null) : null, result_note: form.result_note.trim() || null,
       ...(form.umpire.trim() || form.id ? { umpire: form.umpire.trim() || null } : {}),
       ...(tournamentId && !form.id ? { tournament_id: tournamentId } : {}),
+      // player of the match only once the database has the column (automation.sql run)
+      ...(form.id && matches.some(x => "player_of_match" in x) ? { player_of_match: form.status === "completed" ? (form.potm || null) : null } : {}),
+      ...(form.id && matches.some(x => "best_batter" in x) ? { best_batter: form.status === "completed" ? (form.bestBat || null) : null, best_bowler: form.status === "completed" ? (form.bestBowl || null) : null } : {}),
     }
     const ok = await run(form.id ? "Match updated" : "Match scheduled", async () => {
       const res = form.id ? await supabase!.from("matches").update(row).eq("id", form.id).select("id").single() : await supabase!.from("matches").insert(row).select("id").single()
@@ -395,6 +408,22 @@ function MatchesSection({ tournamentId, teams, matches, referees, assignments, t
         <label>Toss won by<Select value={form.toss_winner} onChange={e => set("toss_winner", e.target.value)}><option value="">Not yet</option>{matchTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></label>
         <label>Batting first<Select value={form.batting_first} onChange={e => set("batting_first", e.target.value)}><option value="">Not yet</option>{matchTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></label>
         {form.status === "completed" && <label>Winner<Select value={form.winner_team_id} onChange={e => set("winner_team_id", e.target.value)}><option value="">Tie / no result (1 point each)</option>{matchTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</Select></label>}
+        {form.status === "completed" && matches.some(x => "player_of_match" in x) && <>
+          <p className="span-3 muted awards-note" id="match-awards">Match awards — viewers see them only after you choose. Players are listed <b>most deserving first</b> (★ = suggested).</p>
+          {([["potm", "Player of the match"], ["bestBat", "Best batter"], ["bestBowl", "Best bowler"]] as const)
+            .filter(([k]) => k === "potm" || matches.some(x => "best_batter" in x))
+            .map(([k, label]) => {
+              const ranked = k === "potm" ? rankForPotm(awardLines, form.winner_team_id || null) : k === "bestBat" ? rankBatters(awardLines) : rankBowlers(awardLines)
+              const short = (teamId: string) => matchTeams.find(t => t.id === teamId)?.short_name ?? ""
+              const detail = (l: PlayerLine) => k === "potm" ? `${performance(l)} · ${l.points} pts` : k === "bestBat" ? battingText(l) : bowlingText(l)
+              const rest = matchTeams.flatMap(t => players.filter(p => p.team_id === t.id && !ranked.some(r => r.id === p.id)))
+              return <label key={k}>{label}<Select value={form[k]} onChange={e => set(k, e.target.value)}>
+                <option value="">Not chosen — hidden from viewers</option>
+                {ranked.map((l, i) => <option key={l.id} value={l.id}>{i === 0 ? "★ " : ""}{l.name} ({short(l.team_id)}) — {detail(l)}</option>)}
+                {rest.map(p => <option key={p.id} value={p.id}>{p.name} ({short(p.team_id)}) — {k === "bestBowl" ? "did not bowl" : k === "bestBat" ? "did not bat" : "no runs or wickets"}</option>)}
+              </Select></label>
+            })}
+        </>}
         <label className="span-2">Result note<input value={form.result_note} onChange={e => set("result_note", e.target.value)} placeholder="e.g. Sales won by 17 runs"/></label>
       </div>{form.status === "live" && !form.batting_first && <p className="muted warn">Set “Batting first” before going live so scores are credited to the right team.</p>}</fieldset>}
 
@@ -410,8 +439,15 @@ function MatchesSection({ tournamentId, teams, matches, referees, assignments, t
             <div className="match-meta"><span className={`status ${m.status === "completed" ? "result" : m.status}`}>{m.status === "live" && <i/>}{m.status === "completed" ? "RESULT" : m.status.toUpperCase()}</span><span>{formatWhen(m.scheduled_at)}</span><span>{STAGES.find(s => s[0] === m.stage)?.[1]} · {m.overs} ov</span></div>
             <b className="match-title">{teamName(m.team_a)} <span>vs</span> {teamName(m.team_b)}</b>
             <small className="muted">Referees: {refs.length ? refs.join(", ") : "none assigned"}{m.umpire ? ` · Umpire: ${m.umpire}` : ""}{m.tie_resolution === "super_over" ? " · Super over" : m.tie_resolution === "shared" ? " · Points shared" : ""}{m.result_note ? ` · ${m.result_note}` : ""}</small>
+            {m.status === "completed" && "player_of_match" in m && <small className={`award-status ${m.player_of_match || m.best_batter || m.best_bowler ? "done" : ""}`}>{(() => {
+              const name = (id?: string | null) => players.find(p => p.id === id)?.name
+              const chosen = [m.player_of_match && `POTM ${name(m.player_of_match)}`, m.best_batter && `Bat ${name(m.best_batter)}`, m.best_bowler && `Bowl ${name(m.best_bowler)}`].filter(Boolean)
+              return chosen.length ? `🏆 ${chosen.join(" · ")}` : "🏆 Awards not chosen yet — hidden from viewers"
+            })()}</small>}
           </div>
           <div className="row-actions">
+            {m.status === "completed" && "player_of_match" in m && <button className={`icon-btn award-btn ${m.player_of_match || m.best_batter || m.best_bowler ? "on" : ""}`} title="Choose player of the match, best batter and best bowler"
+              onClick={() => { edit(m); setTimeout(() => document.getElementById("match-awards")?.scrollIntoView({ behavior: "smooth", block: "center" }), 150) }} aria-label="Match awards"><Award size={16}/></button>}
             <button className="icon-btn" onClick={() => { edit(m); window.scrollTo({ top: 0, behavior: "smooth" }) }} aria-label="Edit match"><Pencil size={16}/></button>
             <button className="icon-btn danger" disabled={busy} onClick={async () => { if (await dlg.confirm({ title: `Delete ${teamName(m.team_a)} vs ${teamName(m.team_b)}?`, message: "The match and every ball scored in it are deleted, and the points table is recalculated. This cannot be undone.", confirmLabel: "Delete match", tone: "danger" })) run("Match deleted", async () => {
               const r = await supabase!.from("matches").delete().eq("id", m.id).select("id")

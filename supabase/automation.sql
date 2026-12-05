@@ -33,6 +33,11 @@ update public.matches set super_overs = 1 where tie_resolution = 'super_over' an
 alter table public.balls drop constraint if exists balls_extra_type_check;
 alter table public.balls add constraint balls_extra_type_check check (extra_type in ('none','wide','noball','bye','legbye','retired'));
 
+-- match awards: empty = worked out automatically from the balls; an admin can pick someone instead
+alter table public.matches add column if not exists player_of_match uuid references public.players(id) on delete set null;
+alter table public.matches add column if not exists best_batter uuid references public.players(id) on delete set null;
+alter table public.matches add column if not exists best_bowler uuid references public.players(id) on delete set null;
+
 -- ---------- tournaments ----------
 create table if not exists public.tournaments (
   id uuid primary key default gen_random_uuid(),
@@ -461,6 +466,22 @@ begin
   if p_toss_winner is not null and p_toss_winner not in (m.team_a, m.team_b) then raise exception 'Toss winner must be one of the two teams'; end if;
   update public.matches set toss_winner = p_toss_winner, batting_first = p_batting_first, status = 'live' where id = p_match_id;
 end $$;
+
+-- Toss and batting order can be corrected only until the first ball (a later change would credit runs to the wrong side).
+create or replace function public.matches_lock_toss()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+begin
+  if (new.batting_first is distinct from old.batting_first or new.toss_winner is distinct from old.toss_winner)
+     and exists (select 1 from public.balls where match_id = new.id) then
+    raise exception 'The toss cannot be changed after the first ball. Delete all balls first if it really was wrong.';
+  end if;
+  return new;
+end $$;
+drop trigger if exists matches_lock_toss on public.matches;
+create trigger matches_lock_toss before update of batting_first, toss_winner on public.matches
+for each row execute function public.matches_lock_toss();
+revoke all on function public.matches_lock_toss() from public, anon, authenticated;
 
 -- ---------- auto start at scheduled time ----------
 create or replace function public.auto_start_matches()

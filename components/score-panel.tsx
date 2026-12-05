@@ -1,6 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
+import AwardsStep from "@/components/awards-step"
+import { playerLines, type PlayerLine } from "@/lib/match-awards"
 import Select from "@/components/ui-select"
 import { ArrowLeftRight, Flag, ListOrdered, Play, RotateCcw, Trash2, Trophy, X } from "lucide-react"
 import MatchCentre from "@/components/match-centre"
@@ -114,6 +116,19 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
   const [outId, setOutId] = useState("")
   const [fielder, setFielder] = useState("")
   const [toss, setToss] = useState({ toss_winner: "", batting_first: "" })
+  // "Change toss": only before the first ball (after that the batting order is fixed)
+  const [editToss, setEditToss] = useState(false)
+  // admins: choose the match awards right after the result is saved (optional)
+  const [awardsFor, setAwardsFor] = useState<{ matchId: string; title: string; winner: string | null; teams: Team[]; lines: PlayerLine[] } | null>(null)
+  /** Opens the awards step for a just-finished match (admins only — referees cannot set awards). */
+  const offerAwards = async (m: Match, winner: string | null) => {
+    if (!isAdmin) return
+    const list = await loadBalls(m.id)
+    setAwardsFor({
+      matchId: m.id, winner, title: `${teamName(m.team_a)} vs ${teamName(m.team_b)}`,
+      teams: teams.filter(t => t.id === m.team_a || t.id === m.team_b), lines: playerLines(list, players),
+    })
+  }
   // "Retire batter" panel: retirements happen between deliveries and are never a ball
   const [retire, setRetire] = useState<{ who: string; kind: "hurt" | "out" } | null>(null)
 
@@ -298,6 +313,11 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
         return supabase!.from("matches").update({ status: "live", toss_winner: values.p_toss_winner, batting_first: values.p_batting_first }).eq("id", match.id)
       return r
     })) {
+      const changed = match.batting_first && match.batting_first !== values.p_batting_first
+      setEditToss(false)
+      // batting side changed: the batters / bowler picked so far belong to the other team
+      if (changed) { setStriker(""); setNonStriker(""); setBowler("") }
+      setNotice(editToss ? "Toss updated." : null)
       await loadMatches(); onChanged()
     }
   }
@@ -340,6 +360,7 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     })
     if (!ok) return
     setNotice(`Result saved — ${force ? "Match ended early, no result" : preview?.note}. Points table and stats are updated.`)
+    await offerAwards(match, force ? null : preview?.winner ?? null)
     setSelectedId(null); await loadMatches(); onChanged()
   }
 
@@ -360,13 +381,16 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     if (!ok) return
     await loadMatches(); onChanged()
     if (choice === "super_over") { setNotice(`Super over ${next} started. Score it below.`); setSelectedId(m.id); const list = await loadBalls(m.id); setInnings(2 * next + 1); restoreFrom(list, 2 * next + 1) }
-    else { setNotice("Tie saved — points shared, 1 each. The points table is updated."); setSelectedId(null) }
+    else { setNotice("Tie saved — points shared, 1 each. The points table is updated."); await offerAwards(m, null); setSelectedId(null) }
   }
   /* ---------- views ---------- */
   if (!loaded) return <p className="muted">Loading matches…</p>
 
   if (!match) return <div className="admin">
     {notice && <div className="admin-msg ok"><span><Trophy size={14}/> {notice}</span><button onClick={() => setNotice(null)} aria-label="Dismiss"><X size={14}/></button></div>}
+    {awardsFor && <AwardsStep key={awardsFor.matchId} matchId={awardsFor.matchId} title={awardsFor.title} winnerTeamId={awardsFor.winner}
+      teams={awardsFor.teams} players={players} lines={awardsFor.lines}
+      onDone={msg => { setAwardsFor(null); if (msg) setNotice(msg); onChanged() }}/>}
     {error && <div className="admin-msg error"><span>{error}</span></div>}
     {schemaOld && isAdmin && <div className="admin-msg error"><span>Run <code>supabase/automation.sql</code> in Supabase to enable umpires, tie decisions and super overs.</span></div>}
     {matches.length === 0
@@ -393,17 +417,21 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
   </div>
 
   // Match not started yet, or went live automatically without a toss: set toss + batting first.
-  if (match.status !== "live" || !match.batting_first) return <div className="admin">
+  const changingToss = editToss && balls.length === 0 && match.status === "live" && !!match.batting_first
+  if (match.status !== "live" || !match.batting_first || changingToss) return <div className="admin">
     {header}
     {error && <div className="admin-msg error"><span>{error}</span></div>}
-    {match.status === "live" && <p className="muted warn">This match went live at its scheduled time. Enter the toss to begin scoring.</p>}
+    {match.status === "live" && !changingToss && <p className="muted warn">This match went live at its scheduled time. Enter the toss to begin scoring.</p>}
     <div className="admin-card admin-form">
-      <h3><Play size={16}/> Start match</h3>
+      <h3><Play size={16}/> {changingToss ? "Change toss" : "Start match"}</h3>
+      {changingToss && <p className="muted">No ball has been bowled yet, so the toss and batting order can still be corrected.</p>}
       <div className="form-grid">
         <label>Toss won by<Select value={toss.toss_winner} onChange={e => setToss({ ...toss, toss_winner: e.target.value })}><option value="">Select</option>{[match.team_a, match.team_b].map(id => <option key={id} value={id}>{teamName(id)}</option>)}</Select></label>
         <label>Batting first<Select value={toss.batting_first} onChange={e => setToss({ ...toss, batting_first: e.target.value })}><option value="">Select</option>{[match.team_a, match.team_b].map(id => <option key={id} value={id}>{teamName(id)}</option>)}</Select></label>
       </div>
-      <button className="btn-primary" disabled={busy} onClick={startMatch}><Play size={15}/> {match.status === "live" ? "Save and continue" : "Start match (go live)"}</button>
+      {changingToss
+        ? <div className="form-actions"><button type="button" className="btn-ghost" disabled={busy} onClick={() => { setEditToss(false); setToss({ toss_winner: match.toss_winner ?? "", batting_first: match.batting_first ?? "" }) }}>Cancel</button><button className="btn-primary" disabled={busy} onClick={startMatch}>Save toss</button></div>
+        : <button className="btn-primary" disabled={busy} onClick={startMatch}><Play size={15}/> {match.status === "live" ? "Save and continue" : "Start match (go live)"}</button>}
     </div>
   </div>
 
@@ -417,6 +445,11 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     <div className="innings-switch">
       {[1, 2, ...Array.from({ length: soCount * 2 }, (_, k) => k + 3)].map(i => { const locked = i > 1 && !isDone(i - 1) && !balls.some(b => b.innings === i) && !(i % 2 === 1 && i > 2); return <button key={i} disabled={locked} title={locked ? "Available when the previous innings ends" : undefined} className={innings === i ? "active" : ""} onClick={() => { setInnings(i); restoreFrom(balls, i) }}>{innLabel(i)}</button> })}
     </div>
+
+    {balls.length === 0 && <div className="toss-bar">
+      <span>🪙 <b>{match.toss_winner ? `${teamName(match.toss_winner)} won the toss` : "Toss not recorded"}</b> · {teamName(match.batting_first)} bat first</span>
+      <button className="btn-ghost" disabled={busy} onClick={() => { setToss({ toss_winner: match.toss_winner ?? "", batting_first: match.batting_first ?? "" }); setEditToss(true) }}>Change toss</button>
+    </div>}
 
     <div className="score-board clickable" role="button" tabIndex={0} title="Open the full scorecard" onClick={() => setShowCard(true)} onKeyDown={e => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setShowCard(true))}>
       <div><small>{teamName(battingTeam)} batting</small><strong>{cur.runs}<span>/{cur.wickets}</span></strong><small>{overs(cur.legal)} / {quota / 6} over{quota === 6 ? "" : "s"}{innings > 2 ? " · super over" : ""}</small></div>

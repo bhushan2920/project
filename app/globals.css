@@ -775,3 +775,86 @@ input[type=radio]{border-radius:50%!important}
   .full-table .full-table-head,.full-table .full-standing{grid-template-columns:minmax(0,1fr) 18px 18px 18px 18px 40px 26px;gap:3px}
   .full-table .mark-md{display:none}
 }
+
+/* ---- score page batter / bowler pickers: two equal columns that never grow past the card ----
+   (plain 1fr columns grew to fit long names and pushed the card wider than the screen) */
+.players-pick{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)!important;align-items:end}
+.players-pick>label{min-width:0}
+.players-pick .ui-select,.players-pick .ui-select-btn{min-width:0;max-width:100%}
+.players-pick .swap{height:42px;width:42px;margin:0;align-self:end}
+@media(max-width:700px){
+  .players-pick{gap:8px}
+  .players-pick .swap{height:46px;width:40px}
+  .players-pick .ui-select-btn{padding:0 8px 0 10px}
+}
+@media(max-width:380px){
+  .players-pick .ui-select-btn{font-size:15px;padding:0 6px 0 9px;gap:4px}
+  .players-pick .swap{width:36px}
+}
+/* every form grid: columns share the width, long dropdown text is cut with … instead of widening the form */
+.form-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.form-grid>label,.form-grid>*{min-width:0}
+@media(max-width:700px){.form-grid{grid-template-columns:minmax(0,1fr)}}
+.ui-select{min-width:0;max-width:100%}
+
+/* ---- player of the match (fixture results, match centre) ---- */
+.potm-line{display:flex;align-items:center;gap:10px;margin:0 0 12px;padding:9px 12px;border-radius:10px;background:linear-gradient(90deg,#fff7e6,#fffdf8);border:1px solid #f3e3bf;color:#8a5a00}
+.potm-line>svg{flex-shrink:0}
+.potm-line span{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;min-width:0}
+.potm-line small{flex-basis:100%;font-size:10px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#a07a2c}
+.potm-line b{font-size:14px;color:#1d271e}
+.potm-line em{font-style:normal;font-size:12px;color:#6d736c}
+.mc-awards{display:flex;flex-direction:column;gap:10px;margin-bottom:12px}
+.mc-awards .mc-potm{margin:0}
+.mc-award-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mc-award-team{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid #eef0ec;border-radius:10px;background:#fbfcfb;min-width:0}
+.mc-award-name{font-size:13px;color:#155b84}
+.mc-award-team small{display:block;font-size:10px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#858b82;margin-bottom:2px}
+.mc-award-team span{font-size:13px;color:#1d271e;overflow-wrap:anywhere}
+.mc-award-team strong{font-weight:800}
+@media(max-width:520px){.mc-award-grid{grid-template-columns:1fr}}
+/* match centre: Player of the match · Best batter · Best bowler, side by side at the top */
+.mc-awards{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:4px 0 12px}
+.mc-award{position:relative;display:flex;flex-direction:column;gap:2px;padding:11px 12px 11px 48px;border-radius:12px;border:1px solid #e8eae5;background:#fff;min-width:0}
+.mc-award-icon{position:absolute;left:11px;top:12px;width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:15px}
+.mc-award small{font-size:10px;font-weight:800;letter-spacing:.5px;text-transform:uppercase}
+.mc-award b{font-size:14px;color:#1d271e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-award em{font-style:normal;font-size:12px;color:#6d736c;overflow-wrap:anywhere}
+.mc-award em strong{color:#1d271e;font-weight:800}
+.mc-award.potm{background:linear-gradient(135deg,#fff7e6,#fffdf8);border-color:#f3e3bf}
+.mc-award.potm small{color:#a07a2c}.mc-award.potm .mc-award-icon{background:#f9e7bf;color:#8a5a00}
+.mc-award.bat small{color:#155b84}.mc-award.bat .mc-award-icon{background:#eaf3f8}
+.mc-award.bowl small{color:#a8343f}.mc-award.bowl .mc-award-icon{background:#fbeef0}
+@media(max-width:640px){
+  .mc-awards{grid-template-columns:minmax(0,1fr)}
+  .mc-award{padding:10px 12px 10px 48px}
+}
+.fx-awards{display:flex;flex-direction:column;gap:8px;margin:0 0 12px}
+.fx-awards .potm-line{margin:0}
+.fx-award-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fx-award-pair span{display:flex;flex-direction:column;gap:1px;padding:8px 11px;border:1px solid #eef0ec;border-radius:10px;background:#fbfcfb;min-width:0}
+.fx-award-pair small{font-size:10px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:#6d736c}
+.fx-award-pair b{font-size:13px;color:#1d271e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fx-award-pair em{font-style:normal;font-size:12px;color:#6d736c}
+.awards-note{margin:4px 0 0;font-size:12px}
+.award-btn{color:#a07a2c}
+.award-btn.on{background:#fff7e6;border-color:#f3e3bf;color:#8a5a00}
+.award-status{display:block;margin-top:4px;font-size:12px;color:#a07a2c}
+.award-status.done{color:#24613f}
+/* score page: toss summary + change, until the first ball */
+.toss-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;margin-bottom:10px;border:1px solid #f3e3bf;background:#fffaf0;border-radius:12px;font-size:13px;color:#4d574d}
+.toss-bar b{color:#1d271e}
+.toss-bar .btn-ghost{min-height:36px;padding:0 14px;font-size:13px}
+@media(max-width:420px){.toss-bar .btn-ghost{width:100%}}
+/* score page: optional awards step after the result */
+.awards-step{display:flex;flex-direction:column;gap:12px;border-color:#f3e3bf;background:linear-gradient(180deg,#fffaf0,#fff 60%)}
+.awards-step h3{display:flex;align-items:center;gap:8px;margin:0;font-size:15px;color:#8a5a00}
+.awards-step>p{margin:0;font-size:12px}
+.awards-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.awards-actions .grow{flex:1}
+@media(max-width:520px){.awards-actions>button{flex:1 1 100%}.awards-actions .grow{display:none}}
+/* match centre: share / download the scorecard image */
+.mc-share{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}
+.mc-share button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:0 14px;font-size:13px}
+.mc-share small{flex-basis:100%;font-size:12px}
+@media(max-width:520px){.mc-share button{flex:1 1 0}}
