@@ -2,11 +2,13 @@ import { supabase } from "@/lib/supabase"
 import { creaseAfter } from "@/lib/ball-label"
 import { chosenAwards, oversText, performance, playerLines } from "@/lib/match-awards"
 
-export type TeamRow = { name: string; short: string; color: string; captain: string; players: number; played: number; won: number; lost: number; tied: number; nrr: string; pts: number }
+export type TeamRow = { id?: string; group?: string | null; qualified?: boolean; name: string; short: string; color: string; captain: string; players: number; played: number; won: number; lost: number; tied: number; nrr: string; pts: number }
 export type FixtureStatus = "LIVE" | "UPCOMING" | "RESULT"
 export type FixtureRow = {
   id: string; a: string; b: string; score: string; chase: string; over: string; status: FixtureStatus; note: string
   date: string; day: string; time: string; stage: string; aOvers: string; bOvers: string; aBatting: boolean
+  /** Raw stage ("league" | "semi" | "final"), team ids and the winner's name, for the knockout bracket. */
+  stageKey?: string; teamAId?: string; teamBId?: string; winner?: string | null
   /** Live matches: who is batting / bowling right now (null name = new batter coming in). */
   crease?: { striker: string | null; nonStriker: string | null; bowler: string | null; ballsLeftInOver: number; overDone: boolean } | null
   /** Completed matches: player of the match ("Aathav T", "70* (33) · 1/4"). */
@@ -68,12 +70,21 @@ export type Tournament = { id: string; name: string; season: string | null; stat
   is_public?: boolean
   /** Opens first for viewers. */
   is_featured?: boolean
+  /** Groups in this tournament, e.g. ["A", "B"]. Empty = one table, no groups. */
+  group_names?: string[]
+  /** Admin switch: show the tournament map (schedule tree + knockouts) to everyone. */
+  show_bracket?: boolean
+  /** Knockout format chosen by the admin: auto | semis | final (top 2 straight to the final). */
+  knockout?: "auto" | "semis" | "final"
 }
 
 /** All tournaments the caller can see, newest first. Returns [] if the tournaments table does not exist yet (automation.sql not run). */
 export async function fetchTournaments(): Promise<Tournament[]> {
   if (!supabase) return []
-  let res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url,is_public,is_featured").order("created_at", { ascending: false })
+  let res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url,is_public,is_featured,group_names,show_bracket,knockout").order("created_at", { ascending: false })
+  if (res.error && /knockout/.test(res.error.message)) res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url,is_public,is_featured,group_names,show_bracket").order("created_at", { ascending: false }) as typeof res
+  if (res.error && /show_bracket/.test(res.error.message)) res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url,is_public,is_featured,group_names").order("created_at", { ascending: false }) as typeof res
+  if (res.error && /group_names/.test(res.error.message)) res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url,is_public,is_featured").order("created_at", { ascending: false }) as typeof res
   // newer columns missing (latest automation.sql not run yet): load without them
   if (res.error && /is_public|is_featured/.test(res.error.message)) res = await supabase.from("tournaments").select("id,name,season,status,created_at,logo_url").order("created_at", { ascending: false }) as typeof res
   if (res.error && /logo_url/.test(res.error.message)) res = await supabase.from("tournaments").select("id,name,season,status,created_at").order("created_at", { ascending: false }) as typeof res
@@ -84,11 +95,14 @@ export async function fetchTournaments(): Promise<Tournament[]> {
 /** Everything the dashboard shows, limited to one tournament (or everything when tournamentId is null). */
 export async function fetchTournamentData(tournamentId: string | null = null): Promise<TournamentData> {
   if (!supabase) throw new Error("Supabase is not configured")
+  // newer team columns arrive with automation.sql updates: try the newest set first, then step back
+  const TEAM_COLS = ["id,name,short_name,group_name,qualified", "id,name,short_name,group_name", "id,name,short_name"]
+  let teamCols = 0
   const load = (scoped: boolean) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const s = (q: any) => (scoped && tournamentId ? q.eq("tournament_id", tournamentId) : q)
     return Promise.all<{ data: any[] | null; error: { message: string } | null }>([
-      s(supabase!.from("teams").select("id,name,short_name").order("name")),
+      s(supabase!.from("teams").select(TEAM_COLS[teamCols]).order("name")),
       s(supabase!.from("points_table").select("*")),
       supabase!.from("players").select("id,team_id,name,is_captain,is_vice_captain").order("name"),
       s(supabase!.from("matches").select("*").order("scheduled_at")),
@@ -100,6 +114,7 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
     ])
   }
   let results = await load(true)
+  while (results[0].error && /group_name|qualified/.test(results[0].error.message) && teamCols < TEAM_COLS.length - 1) { teamCols++; results = await load(true) }
   // tournament_id columns missing (automation.sql not run yet): show everything instead of failing
   if (results.some(r => r.error && /tournament_id/.test(r.error.message))) results = await load(false)
   const [teamsRes, pointsRes, playersAll, matchesRes, inningsRes, battingRes, bowlingRes, allRes, catchRes] = results
@@ -117,6 +132,7 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
     const p = points.get(t.id) ?? {}
     const squad = players.filter((pl: any) => pl.team_id === t.id)
     return {
+      id: t.id, group: t.group_name ?? null, qualified: !!t.qualified,
       name: t.name, short: t.short_name, color: teamColor(t.short_name, i),
       captain: squad.find((pl: any) => pl.is_captain)?.name ?? "—", players: squad.length,
       played: p.played ?? 0, won: p.won ?? 0, lost: p.lost ?? 0, tied: p.tied ?? 0, pts: p.points ?? 0,
@@ -134,7 +150,7 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
     for (const b of recent ?? []) if (!lastBall.has(b.match_id)) lastBall.set(b.match_id, b)
   }
   // completed matches: the balls give the player of the match
-  const doneIds = (matchesRes.data ?? []).filter((m: any) => m.status === "completed").map((m: any) => m.id)
+  const doneIds = (matchesRes.data ?? []).filter((m: any) => m.status === "completed" && (m.player_of_match || m.best_batter || m.best_bowler)).map((m: any) => m.id)
   const ballsByMatch = new Map<string, any[]>()
   if (doneIds.length) {
     // the server returns at most 1000 rows per request: read page by page
@@ -193,6 +209,7 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
       aBatting: current ? current.batting_team === m.team_a : m.batting_first === m.team_a,
       crease: status === "LIVE" ? creaseFor(m) : null,
       ...(status === "RESULT" ? awardsFor(m) : {}),
+      stageKey: m.stage, teamAId: m.team_a, teamBId: m.team_b, winner,
     }
   })
 
@@ -223,11 +240,42 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
 }
 
 /** Calls onChange whenever a match or delivery changes (requires Realtime on those tables). */
-export function subscribeToTournament(onChange: () => void) {
+/**
+ * Calls fn at most once per `ms`: a burst of changes (a ball + renumbering + result refresh, an undo …)
+ * becomes ONE reload instead of several.
+ */
+export function coalesce(fn: () => void, ms = 600) {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const run = () => { if (timer) clearTimeout(timer); timer = setTimeout(() => { timer = null; fn() }, ms) }
+  run.cancel = () => { if (timer) clearTimeout(timer) }
+  return run
+}
+
+/**
+ * Live updates for the dashboard: balls, this tournament's matches, its teams and the tournaments list.
+ * Changes are coalesced into one reload. Also reloads when the page comes back to the foreground or the
+ * network returns (phones drop the live connection while locked, which used to leave old scores on screen).
+ */
+export function subscribeToTournament(onChange: () => void, tournamentId?: string | null) {
   if (!supabase) return () => {}
-  const channel = supabase.channel("tournament-live")
-    .on("postgres_changes", { event: "*", schema: "public", table: "matches" }, onChange)
-    .on("postgres_changes", { event: "*", schema: "public", table: "balls" }, onChange)
-    .subscribe()
-  return () => { supabase!.removeChannel(channel) }
+  const reload = coalesce(onChange)
+  const scoped = tournamentId ? { filter: `tournament_id=eq.${tournamentId}` } : {}
+  let connectedOnce = false
+  const channel = supabase.channel(`tournament-live-${tournamentId ?? "all"}`)
+    .on("postgres_changes", { event: "*", schema: "public", table: "balls" }, reload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "matches", ...scoped }, reload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "teams", ...scoped }, reload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "tournaments" }, reload)
+    .subscribe(status => {
+      // after a reconnect we may have missed changes: fetch once
+      if (status === "SUBSCRIBED") { if (connectedOnce) reload(); connectedOnce = true }
+    })
+  const wake = () => { if (document.visibilityState === "visible") reload() }
+  document.addEventListener("visibilitychange", wake)
+  window.addEventListener("online", reload)
+  return () => {
+    reload.cancel(); supabase!.removeChannel(channel)
+    document.removeEventListener("visibilitychange", wake)
+    window.removeEventListener("online", reload)
+  }
 }

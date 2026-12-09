@@ -5,7 +5,7 @@ import { Award, Download, Share2, X } from "lucide-react"
 import { renderScorecard, shareOrDownload } from "@/lib/scorecard-image"
 import { chosenAwards, oversText, performance, playerLines } from "@/lib/match-awards"
 import { supabase } from "@/lib/supabase"
-import { teamColor } from "@/lib/tournament-data"
+import { coalesce, teamColor } from "@/lib/tournament-data"
 import { ballDescription, ballLabel, creaseAfter } from "@/lib/ball-label"
 
 type Team = { id: string; name: string; short_name: string }
@@ -53,14 +53,18 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
   useEffect(() => {
     load()
     if (!supabase) return
+    // a ball fires several changes (insert, renumbering, result refresh): reload once
+    const reload = coalesce(load, 350)
+    const wake = () => { if (document.visibilityState === "visible") reload() }
+    document.addEventListener("visibilitychange", wake)
     const ch = supabase.channel(`centre-${matchId}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "balls", filter: `match_id=eq.${matchId}` }, load)
-      .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `id=eq.${matchId}` }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "balls", filter: `match_id=eq.${matchId}` }, reload)
+      .on("postgres_changes", { event: "*", schema: "public", table: "matches", filter: `id=eq.${matchId}` }, reload)
       .subscribe()
     const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose()
     window.addEventListener("keydown", esc)
     document.body.style.overflow = "hidden"
-    return () => { supabase!.removeChannel(ch); window.removeEventListener("keydown", esc); document.body.style.overflow = "" }
+    return () => { reload.cancel(); document.removeEventListener("visibilitychange", wake); supabase!.removeChannel(ch); window.removeEventListener("keydown", esc); document.body.style.overflow = "" }
   }, [matchId, load, onClose])
 
   const name = useCallback((id: string | null) => players.find(p => p.id === id)?.name ?? "—", [players])

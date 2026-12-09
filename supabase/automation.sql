@@ -88,6 +88,33 @@ create unique index if not exists teams_tournament_name_uq on public.teams(tourn
 create unique index if not exists teams_tournament_short_uq on public.teams(tournament_id, short_name);
 create index if not exists matches_tournament_idx on public.matches(tournament_id, scheduled_at);
 
+-- ---------- groups inside a tournament (e.g. Group A / Group B; top 2 of each go to the semi-finals) ----------
+-- The tournament lists its groups; each team is in at most ONE group (a single column, so never in two).
+alter table public.tournaments add column if not exists group_names text[] not null default '{}';
+-- the tournament map (schedule tree + knockouts) is shown only for tournaments where the admin switches it on
+alter table public.tournaments add column if not exists show_bracket boolean not null default false;
+-- knockout format: auto = semi-finals with 2 groups or 4+ teams, otherwise the top 2 go straight to the final
+alter table public.tournaments add column if not exists knockout text not null default 'auto';
+alter table public.tournaments drop constraint if exists tournaments_knockout_check;
+alter table public.tournaments add constraint tournaments_knockout_check check (knockout in ('auto','semis','final'));
+alter table public.teams add column if not exists group_name text;
+-- "Q" (qualified for the knockouts) is shown only when an admin marks the team
+alter table public.teams add column if not exists qualified boolean not null default false;
+create or replace function public.teams_check_group()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+begin
+  if new.group_name is not null and not exists (
+       select 1 from public.tournaments t where t.id = new.tournament_id and new.group_name = any(t.group_names)) then
+    raise exception 'Group "%" does not exist in this tournament.', new.group_name;
+  end if;
+  return new;
+end $$;
+drop trigger if exists teams_check_group on public.teams;
+create trigger teams_check_group before insert or update of group_name, tournament_id on public.teams
+for each row execute function public.teams_check_group();
+revoke all on function public.teams_check_group() from public, anon, authenticated;
+
 -- ---------- hidden tournaments: hide their teams, players, matches and balls too ----------
 -- Visible = the tournament is public, or the caller is staff (admin or referee).
 create or replace function public.tournament_visible(p_tournament_id uuid)

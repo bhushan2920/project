@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { coalesce } from "@/lib/tournament-data"
 import AwardsStep from "@/components/awards-step"
 import { playerLines, type PlayerLine } from "@/lib/match-awards"
 import Select from "@/components/ui-select"
@@ -85,8 +86,10 @@ function afterBall(b: Pick<Ball, "striker_id" | "non_striker_id" | "bowler_id" |
   return { striker, nonStriker, bowler }
 }
 
-export default function ScorePanel({ profile, onChanged, selectedId: openId, onSelect }: {
+export default function ScorePanel({ profile, onChanged, selectedId: openId, onSelect, tournamentId, tournamentName }: {
   profile: Profile; onChanged: () => void
+  /** The tournament chosen in the sidebar: the list shows its matches (with an "All tournaments" switch). */
+  tournamentId?: string | null; tournamentName?: string | null
   /** The match being scored; kept by the page (in the address) so a refresh comes back to it. */
   selectedId?: string | null; onSelect?: (id: string | null) => void
 }) {
@@ -106,6 +109,8 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [loaded, setLoaded] = useState(false)
+  const [allTournaments, setAllTournaments] = useState(false)
+  const scopeId = allTournaments ? null : tournamentId ?? null
 
   // Selections for the next delivery
   const [striker, setStriker] = useState("")
@@ -134,10 +139,15 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
 
   const loadMatches = useCallback(async () => {
     if (!supabase) return
-    const statuses = isAdmin ? ["upcoming", "live", "completed"] : ["live", "completed"]
+    // referees see their assigned matches from the start: upcoming ones too, so they can set the toss and start them
+    const statuses = ["upcoming", "live", "completed"]
     // Newer columns exist only after supabase/automation.sql has been run; fall back if not.
-    let mq: { data: unknown[] | null; error: { message: string } | null } = await supabase.from("matches").select(`${MATCH_COLS},umpire,tie_resolution,super_overs`).in("status", statuses).order("scheduled_at")
-    if (mq.error && /umpire|tie_resolution|super_overs/.test(mq.error.message)) { setSchemaOld(true); mq = await supabase.from("matches").select(MATCH_COLS).in("status", statuses).order("scheduled_at") }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const scoped = (q: any) => (scopeId ? q.eq("tournament_id", scopeId) : q)
+    let mq: { data: unknown[] | null; error: { message: string } | null } = await scoped(supabase.from("matches").select(`${MATCH_COLS},umpire,tie_resolution,super_overs`).in("status", statuses).order("scheduled_at"))
+    if (mq.error && /umpire|tie_resolution|super_overs/.test(mq.error.message)) { setSchemaOld(true); mq = await scoped(supabase.from("matches").select(MATCH_COLS).in("status", statuses).order("scheduled_at")) }
+    // tournaments not set up yet in the database: list everything
+    if (mq.error && /tournament_id/.test(mq.error.message)) mq = await supabase.from("matches").select(MATCH_COLS).in("status", statuses).order("scheduled_at")
     const [m, t, p, mine] = await Promise.all([
       Promise.resolve(mq),
       supabase.from("teams").select("id,name,short_name"),
@@ -152,7 +162,7 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
       // completed matches only matter while a tie is waiting for the admin's decision
       .filter(x => x.status !== "completed" || (!x.winner_team_id && !x.tie_resolution)))
     setTeams((t.data ?? []) as Team[]); setPlayers((p.data ?? []) as Player[]); setLoaded(true)
-  }, [isAdmin, profile.id])
+  }, [isAdmin, profile.id, scopeId])
 
   const loadBalls = useCallback(async (matchId: string) => {
     const { data, error } = await supabase!.from("balls").select("*").eq("match_id", matchId).order("id")
@@ -175,10 +185,12 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
       const inn = Math.max(list.reduce<number>((mx, b) => Math.max(mx, b.innings), 1), so ? 2 * so + 1 : 1)
       setInnings(inn); restoreFrom(list, inn)
     })
+    // another scorer's ball (insert + renumbering) → one reload
+    const reloadBalls = coalesce(() => { loadBalls(selectedId) }, 250)
     const channel = supabase!.channel(`score-${selectedId}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "balls", filter: `match_id=eq.${selectedId}` }, () => { loadBalls(selectedId) })
+      .on("postgres_changes", { event: "*", schema: "public", table: "balls", filter: `match_id=eq.${selectedId}` }, reloadBalls)
       .subscribe()
-    return () => { cancelled = true; supabase!.removeChannel(channel) }
+    return () => { cancelled = true; reloadBalls.cancel(); supabase!.removeChannel(channel) }
   }, [selectedId, loadBalls])
 
   const restoreFrom = (list: Ball[], inn: Inn) => {
@@ -393,8 +405,12 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
       onDone={msg => { setAwardsFor(null); if (msg) setNotice(msg); onChanged() }}/>}
     {error && <div className="admin-msg error"><span>{error}</span></div>}
     {schemaOld && isAdmin && <div className="admin-msg error"><span>Run <code>supabase/automation.sql</code> in Supabase to enable umpires, tie decisions and super overs.</span></div>}
+    {tournamentId && <div className="score-scope">
+      <span>{allTournaments ? <>Showing matches from <b>all tournaments</b></> : <>Showing matches in <b>{tournamentName ?? "the selected tournament"}</b> · switch tournament in the sidebar</>}</span>
+      <button type="button" className="chip" role="radio" aria-checked={allTournaments} onClick={() => setAllTournaments(a => !a)}>{allTournaments ? "This tournament only" : "All tournaments"}</button>
+    </div>}
     {matches.length === 0
-      ? <div className="info-callout"><Flag size={17}/><span>{isAdmin ? <><b>No upcoming or live matches.</b> Schedule one in Manage tournament → Matches.</> : <><b>No live match assigned to you.</b> When an admin starts a match you referee, it appears here.</>}</span></div>
+      ? <div className="info-callout"><Flag size={17}/><span>{isAdmin ? <><b>No upcoming or live matches.</b> Schedule one in Manage tournament → Matches.</> : <><b>No match assigned to you yet.</b> When an admin makes you the referee of a match, it appears here — you can start it (toss) and score it.</>}</span></div>
       : <div className="admin-list">{matches.map(m => m.status === "completed" ? <div key={m.id} className="admin-card tie-card">
           <span className="status result">TIED</span>
           <b>{teamName(m.team_a)} <span>vs</span> {teamName(m.team_b)}</b>
