@@ -858,3 +858,106 @@ input[type=radio]{border-radius:50%!important}
 .mc-share button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:0 14px;font-size:13px}
 .mc-share small{flex-basis:100%;font-size:12px}
 @media(max-width:520px){.mc-share button{flex:1 1 0}}
+
+/* ================= groups + knockout bracket ================= */
+.group-title{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;font-size:16px;color:#155b84}
+.group-title small{font-size:11px;font-weight:600;color:#858b82}
+.full-table+.full-table{margin-top:14px}
+.full-standing.qualifies{background:linear-gradient(90deg,#eef7f1,transparent 70%)}
+.q-tag{font-style:normal;font-size:10px;font-weight:800;color:#fff;background:#24613f;border-radius:5px;padding:1px 5px;margin-left:6px;vertical-align:middle}
+.kb-link{margin:0 0 12px;display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.panel.full-table~.kb-link{margin-top:12px}
+
+.kb-links{position:relative;align-self:stretch;margin:70px 0}
+.kb-links span{position:absolute;left:0;width:50%;height:50%;border:2px solid #c5d3dc;border-left:0}
+.kb-links span:first-child{top:0;border-bottom:0;border-radius:0 12px 0 0}
+.kb-links span:last-child{bottom:0;border-top:0;border-radius:0 0 12px 0}
+.kb-links::after{content:"";position:absolute;left:50%;right:0;top:50%;border-top:2px solid #c5d3dc}
+@media(max-width:760px){
+  .kb-links{display:none}
+}
+/* admin: groups + knockout shortcuts */
+.groups-card,.ko-shortcuts{display:flex;flex-direction:column;gap:10px}
+.groups-card h3,.ko-shortcuts h3{display:flex;align-items:center;gap:8px;margin:0;font-size:15px}
+.groups-card>p,.ko-shortcuts>p{margin:0;font-size:12px}
+.group-chips{display:flex;flex-wrap:wrap;gap:8px}
+.group-chip{display:inline-flex;align-items:center;gap:8px;padding:5px 6px 5px 12px;border:1px solid #c9dfec;background:#eaf3f8;border-radius:999px}
+.group-chip b{font-size:13px;color:#155b84}
+.group-chip small{font-size:11px;color:#5d635c}
+.group-chip .icon-btn{width:28px;height:28px;min-height:0}
+.add-group input{flex:1}
+.team-group{width:auto!important;flex:0 0 130px}
+.ko-list{display:flex;flex-direction:column}
+.ko-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid #f0f2ee}
+.ko-row b{display:block;font-size:13px}
+.ko-row small{display:block;font-size:12px;color:#6d736c;margin-top:2px}
+.ko-row .btn-ghost{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;white-space:nowrap}
+@media(max-width:700px){
+  .admin-row-head{flex-wrap:wrap}
+  .admin-row-head .team-group{order:3;flex:1 1 100%}
+}
+
+/* ================= tournament bracket (classic tree) ================= */
+.br{display:flex;flex-direction:column;gap:16px}
+.br-groups{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.br-groups.n2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.br-groups.n3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.br-group{background:#fff;border:1px solid #e1e5df;border-radius:14px;overflow:hidden}
+.br-group header{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:10px 14px;background:#155b84;color:#fff}
+.br-group header b{font-size:14px;letter-spacing:.3px}
+.br-group header small{font-size:11px;color:#cfe3ef;font-weight:600}
+.br-group ol{list-style:none;margin:0;padding:4px 0}
+.br-group li{display:flex;align-items:center;gap:10px;padding:8px 14px;font-size:13px;border-top:1px solid #f2f3f0}
+.br-group li:first-child{border-top:0}
+.br-group li.q{background:#f1f8f3}
+.br-rank{flex:0 0 auto;min-width:30px;text-align:center;font-size:11px;font-weight:800;color:#6d736c;background:#f0f2ee;border-radius:6px;padding:2px 6px}
+.br-group li.q .br-rank{color:#fff;background:#24613f}
+.br-team{flex:1;min-width:0;font-weight:700;color:#1d271e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.br-group li small{font-size:11px;color:#858b82}
+.br-group li b{min-width:22px;text-align:right;font-size:14px;color:#1d271e}
+
+.br-scroll{overflow-x:auto;padding:6px 2px 4px;background:#fff;border:1px solid #e1e5df;border-radius:16px}
+.br-canvas{position:relative;margin:14px auto}
+.br-head{position:absolute;top:0;font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#155b84;text-align:center}
+.br-lines{position:absolute;inset:0;pointer-events:none;overflow:visible}
+.br-lines path{fill:none;stroke:#1d271e;stroke-width:2;stroke-linejoin:miter}
+.br-slot{position:absolute;display:flex;align-items:center;gap:8px;padding:0 12px 0 14px;background:#f4f6f8;border:0;border-left:5px solid #c5d3dc;border-radius:3px;
+  font:inherit;color:#1d271e;text-align:left;box-shadow:0 1px 2px rgba(20,28,24,.08)}
+button.br-slot{cursor:pointer;transition:background-color .15s,box-shadow .15s}
+button.br-slot:hover{background:#eaf3f8;box-shadow:0 3px 10px rgba(21,91,132,.15)}
+.br-slot.win{border-left-color:#22c55e;background:#effaf2}
+.br-slot.lose{opacity:.55}
+.br-slot.tbd{border-left-color:#d6dbd3;background:#fafbfa}
+.br-seed{flex:0 0 auto;font-size:10px;font-weight:800;color:#155b84;background:#fff;border-radius:5px;padding:2px 5px}
+.br-name{flex:1;min-width:0;font-size:14px;font-weight:800;text-transform:uppercase;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.br-slot.tbd .br-name{font-weight:600;text-transform:none;color:#8b918a;font-style:italic;font-size:13px}
+.br-slot strong{font-size:13px;font-weight:800;white-space:nowrap}
+.br-trophy{position:absolute;display:grid;place-items:center;color:#c5ccc4}
+.br-trophy.won{color:#d4a017;filter:drop-shadow(0 3px 6px rgba(212,160,23,.35))}
+.br-hint{margin:0;font-size:12px;color:#858b82;text-align:center}
+@media(max-width:700px){
+  .br-groups.n2,.br-groups.n3{grid-template-columns:minmax(0,1fr)}
+  .br-slot{padding:0 8px 0 9px;gap:5px;border-left-width:4px}
+  .br-name{font-size:11.5px}
+  .br-slot.tbd .br-name{font-size:11px}
+  .br-slot strong{font-size:11px}
+  .br-seed{font-size:9px;padding:1px 4px}
+  .br-head{font-size:10px}
+  .br-scroll{border-radius:12px}
+}
+.icon-btn.on-blue{color:#155b84;background:#eaf3f8;border-color:#c9dfec}
+.tag.tag-bracket{background:#eaf3f8;color:#155b84}
+.br-head[style*="top"]{line-height:1}
+/* admin: mark a team qualified (Q) */
+.q-btn{flex:0 0 auto;width:38px;height:38px;border-radius:10px;border:1.5px dashed #b4bcb2;background:#fff;color:#90958f;font:inherit;font-weight:900;font-size:14px;cursor:pointer;transition:all .15s}
+.q-btn:hover:not(:disabled){border-color:#24613f;color:#24613f}
+.q-btn.on{border-style:solid;border-color:#24613f;background:#24613f;color:#fff;box-shadow:0 2px 6px rgba(36,97,63,.3)}
+.br-group li .q-tag{margin-left:0}
+/* score page: which tournament's matches are listed */
+.score-scope{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 12px;margin-bottom:10px;border-radius:10px;background:#eaf3f8;color:#3d5c6e;font-size:13px}
+.score-scope .chip{min-height:34px;padding:0 12px;font-size:12px}
+.score-scope .chip[role=radio]::before{display:none}
+.ko-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ko-format{display:flex!important;flex-direction:row!important;align-items:center;gap:8px!important;font-size:12px;min-width:260px}
+.ko-format>.ui-select{flex:1 1 220px!important}
+@media(max-width:700px){.ko-format{min-width:0;width:100%;flex-wrap:wrap!important}.ko-format>.ui-select{flex-basis:100%!important}}

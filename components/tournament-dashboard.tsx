@@ -1,17 +1,19 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { computeBracket, knockoutFormat } from "@/lib/knockout"
+import KnockoutBracket from "@/components/knockout-bracket"
 import AdminPanel from "@/components/admin-panel"
 import ScorePanel from "@/components/score-panel"
 import MatchCentre from "@/components/match-centre"
-import { Activity, ArrowRight, Award, ArrowUpRight, BarChart3, CalendarDays, Check, ChevronDown, ChevronRight, CircleHelp, ClipboardPen, EyeOff, Crown, Flag, House, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Trophy, Users, X } from "lucide-react"
+import { Activity, ArrowRight, Award, Network, ArrowUpRight, BarChart3, CalendarDays, Check, ChevronDown, ChevronRight, CircleHelp, ClipboardPen, EyeOff, Crown, Flag, House, LogOut, Menu, Search, Settings, Shield, ShieldCheck, Sparkles, Trophy, Users, X } from "lucide-react"
 import { isSupabaseConfigured } from "@/lib/supabase"
 import { signOut, useAuth } from "@/lib/auth"
 import SignInDialog from "@/components/sign-in-dialog"
 import { useDialog } from "@/components/dialog"
 import { fetchTournamentData, fetchTournaments, subscribeToTournament, teamColor, type FixtureRow, type TeamRow, type Tournament, type TournamentData } from "@/lib/tournament-data"
 
-type Tab = "Home" | "Fixtures" | "Points table" | "Stats" | "Teams" | "Score" | "Admin"
+type Tab = "Home" | "Fixtures" | "Points table" | "Knockouts" | "Stats" | "Teams" | "Score" | "Admin"
 type FixtureFilter = "All" | "UPCOMING" | "LIVE" | "RESULT"
 
 // Demo data, shown only when Supabase is not configured or cannot be reached.
@@ -75,7 +77,7 @@ export default function TournamentDashboard() {
   useEffect(() => {
     const h = new URLSearchParams(window.location.hash.slice(1))
     const t = h.get("tab") as Tab | null
-    if (t && (["Home", "Fixtures", "Points table", "Stats", "Teams", "Score", "Admin"] as Tab[]).includes(t)) setTab(t)
+    if (t && (["Home", "Fixtures", "Points table", "Knockouts", "Stats", "Teams", "Score", "Admin"] as Tab[]).includes(t)) setTab(t)
     const m = h.get("match")
     if (m && /^[0-9a-f-]{36}$/i.test(m)) setOpenMatch(m)
     const sc = h.get("score")
@@ -112,6 +114,8 @@ export default function TournamentDashboard() {
   }, [])
   // reload on sign-in / sign-out: admins also see hidden tournaments
   useEffect(() => { loadTournaments() }, [loadTournaments, session?.user.id])
+  // leave the bracket page if this tournament has no bracket (switched off, or another tournament chosen)
+  useEffect(() => { if (tab === "Knockouts" && tournamentsReady && !current?.show_bracket) setTab("Home") }, [tab, tournamentsReady, current?.show_bracket])
   useEffect(() => { document.title = current ? `${current.name} · Cricket` : "Cricket Tournament" }, [current])
 
   // Only the newest request may update the screen: an older, slower one must not overwrite it.
@@ -132,7 +136,8 @@ export default function TournamentDashboard() {
       setSource(s => (s === "live" ? s : "demo"))
     }
   }, [tournamentId, tournamentsReady])
-  useEffect(() => { load(); return subscribeToTournament(load) }, [load])
+  // one coalesced refresh for data + the tournaments list (names, visibility, groups, bracket switch)
+  useEffect(() => { load(); return subscribeToTournament(() => { load(); loadTournaments() }, tournamentId) }, [load, loadTournaments, tournamentId])
 
   const { teams, fixtures, batters, bowlers, fielders, squads, awards, totalPlayers } = data
   const teamOf = (name: string) => teams.find(t => t.name === name)
@@ -144,11 +149,15 @@ export default function TournamentDashboard() {
   const shownFixtures = fixtureFilter === "All" ? fixtures : fixtures.filter(f => f.status === fixtureFilter)
   const leader = teams[0]
   const playedPct = fixtures.length ? Math.round((completed.length / fixtures.length) * 100) : 0
-  const nav: { label: Tab; icon: typeof House }[] = [{ label: "Home", icon: House }, { label: "Fixtures", icon: CalendarDays }, { label: "Points table", icon: BarChart3 }, { label: "Stats", icon: Trophy }, { label: "Teams", icon: Users }]
+  const nav: { label: Tab; icon: typeof House }[] = [{ label: "Home", icon: House }, { label: "Fixtures", icon: CalendarDays }, { label: "Points table", icon: BarChart3 }, { label: "Knockouts", icon: Network }, { label: "Stats", icon: Trophy }, { label: "Teams", icon: Users }]
   // Phones: staff swap "Teams" (still in the menu) for their tools so the bar stays readable.
+  // the bracket page exists only for tournaments where the admin switched it on
+  const bracketOn = !!current?.show_bracket
+  const navShown = bracketOn ? nav : nav.filter(n => n.label !== "Knockouts")
+  // phones: the bracket is reached from Fixtures / Points table, so the bar keeps 5 items
   const bottomNav = isStaff
-    ? [...nav.filter(n => n.label !== "Teams"), { label: "Score" as Tab, icon: ClipboardPen }, ...(isAdmin ? [{ label: "Admin" as Tab, icon: Settings }] : [])]
-    : nav
+    ? [...nav.filter(n => n.label !== "Teams" && n.label !== "Knockouts"), { label: "Score" as Tab, icon: ClipboardPen }, ...(isAdmin ? [{ label: "Admin" as Tab, icon: Settings }] : [])]
+    : nav.filter(n => n.label !== "Knockouts")
   const currentLeaders = statTab === "Batting" ? batters : statTab === "Bowling" ? bowlers : fielders
   const leaderUnit = statTab === "Batting" ? "runs" : statTab === "Bowling" ? "wkts" : "catches"
   const sourceLabel = source === "live" ? "Live data" : source === "loading" ? "Connecting…" : "Demo data"
@@ -159,7 +168,7 @@ export default function TournamentDashboard() {
       <div className="season-label">TOURNAMENT</div>{tournaments.length > 0
         ? <TournamentPicker tournaments={tournaments} current={current} onChoose={id => { chooseTournament(id); setMobileMenu(false) }}/>
         : <div className="season-select"><span className="season-icon"><Trophy size={16}/></span><span><b>Cricket Tournament</b><small>{isAdmin ? "Create one in Manage tournament" : "No tournament yet"}</small></span></div>}
-      <div className="nav-caption">MENU</div><nav className="main-nav" aria-label="Main navigation">{nav.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${tab === label ? "active" : ""}`} onClick={() => { setTab(label); setMobileMenu(false) }}><Icon size={17}/>{label}{label === "Fixtures" && <span className="nav-count">{fixtures.length}</span>}</button>)}</nav>
+      <div className="nav-caption">MENU</div><nav className="main-nav" aria-label="Main navigation">{navShown.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${tab === label ? "active" : ""}`} onClick={() => { setTab(label); setMobileMenu(false) }}><Icon size={17}/>{label}{label === "Fixtures" && <span className="nav-count">{fixtures.length}</span>}</button>)}</nav>
       <div className="sidebar-bottom">{isStaff && <><div className="season-label">{isAdmin ? "ADMIN" : "REFEREE"}</div><button className={`nav-item ${tab === "Score" ? "active" : ""}`} onClick={() => { setTab("Score"); setMobileMenu(false) }}><ClipboardPen size={17}/>Score matches</button>{isAdmin && <button className={`nav-item ${tab === "Admin" ? "active" : ""}`} onClick={() => { setTab("Admin"); setMobileMenu(false) }}><Settings size={17}/>Manage tournament</button>}</>}<div className="help-card"><div className="help-icon"><CircleHelp size={17}/></div><b>Need a hand?</b><span>Get help with the tournament</span><button onClick={() => dlg.notice({ title: "Need help?", message: "Contact your tournament admin for team changes, match schedules, scores or a login. Admins and referees can sign in from the top-right button.", okLabel: "Got it" })}>Contact admin <ArrowRight size={13}/></button></div><div className="profile-row"><span className="avatar">{initials || "G"}</span><span className="profile-copy"><b>{displayName}</b><small>{roleLabel}</small></span>{session ? <button aria-label="Sign out" title="Sign out" onClick={() => signOut()}><LogOut size={15}/></button> : <button aria-label="Sign in" title="Sign in" onClick={() => setShowSignIn(true)}><ChevronDown size={15}/></button>}</div></div>
     </aside>
     {showSignIn && <SignInDialog onClose={() => setShowSignIn(false)}/>}
@@ -180,23 +189,35 @@ export default function TournamentDashboard() {
           <section className="panel standings-panel"><div className="panel-head"><div><div className="section-kicker">THE RACE</div><h2>Points table</h2></div><button className="round-link" onClick={() => setTab("Points table")} aria-label="View full table"><ArrowRight size={16}/></button></div><div className="table-header"><span>TEAM</span><span>P</span><span>W</span><span>NRR</span><span>PTS</span></div>{teams.slice(0, 4).map((team, index) => <div className={`standing-row ${index === 0 ? "leader-row" : ""}`} key={team.short}><span className="standing-team"><b className={`rank rank-${index + 1}`}>{pad(index + 1)}</b><TeamMark short={team.short} color={team.color} size="sm"/><b>{team.name}</b></span><span>{team.played}</span><span>{team.won}</span><span className={nrrClass(team.nrr)}>{team.nrr}</span><strong>{team.pts}</strong></div>)}<button className="panel-footer-link" onClick={() => setTab("Points table")}>Full standings <ArrowRight size={14}/></button></section></div>
           {awards.batter && <section className="bottom-highlight"><div className="highlight-icon"><Sparkles size={17}/></div><div><b>Player of the tournament race</b><span>{awards.batter.name} leads with {awards.batter.runs} runs.</span></div><button onClick={() => setTab("Stats")}>Explore player stats <ArrowRight size={14}/></button></section>}
         </>}
-        {tab === "Fixtures" && <><PageTitle kicker="THE SCHEDULE" title="Fixtures & results" subtitle="Every match, from the first ball to the final."/><div className="filter-row">{([["All", "All matches"], ["UPCOMING", "Upcoming"], ["LIVE", "Live"], ["RESULT", "Results"]] as [FixtureFilter, string][]).map(([key, label]) => <button key={key} className={fixtureFilter === key ? "filter-active" : ""} onClick={() => setFixtureFilter(key)}>{label} <span>{counts[key]}</span></button>)}</div><div className="fixture-list">{shownFixtures.length === 0 && <p className="over-copy">No matches here yet.</p>}{shownFixtures.map(m => <article className="fixture-card" key={m.id}><div className="fixture-card-meta"><Status status={m.status}/><span>{m.date}</span><span>{m.over}</span></div><div className="fixture-card-teams"><div>{markFor(m.a, "md")}<b>{m.a}</b><strong>{m.score}</strong></div><span className="vs-pill">VS</span><div>{markFor(m.b, "md")}<b>{m.b}</b><strong>{m.chase}</strong></div></div>{(m.potm || m.bestBat || m.bestBowl) && <div className="fx-awards">
+        {tab === "Fixtures" && <><PageTitle kicker="THE SCHEDULE" title="Fixtures & results" subtitle="Every match, from the first ball to the final."/>{bracketOn && <button className="text-link kb-link" onClick={() => setTab("Knockouts")}><Network size={15}/> Tournament bracket <ArrowRight size={14}/></button>}<div className="filter-row">{([["All", "All matches"], ["UPCOMING", "Upcoming"], ["LIVE", "Live"], ["RESULT", "Results"]] as [FixtureFilter, string][]).map(([key, label]) => <button key={key} className={fixtureFilter === key ? "filter-active" : ""} onClick={() => setFixtureFilter(key)}>{label} <span>{counts[key]}</span></button>)}</div><div className="fixture-list">{shownFixtures.length === 0 && <p className="over-copy">No matches here yet.</p>}{shownFixtures.map(m => <article className="fixture-card" key={m.id}><div className="fixture-card-meta"><Status status={m.status}/><span>{m.date}</span><span>{m.over}</span></div><div className="fixture-card-teams"><div>{markFor(m.a, "md")}<b>{m.a}</b><strong>{m.score}</strong></div><span className="vs-pill">VS</span><div>{markFor(m.b, "md")}<b>{m.b}</b><strong>{m.chase}</strong></div></div>{(m.potm || m.bestBat || m.bestBowl) && <div className="fx-awards">
             {m.potm && <div className="potm-line"><Award size={15}/><span><small>Player of the match</small><b>{m.potm.name}</b><em>{m.potm.team}{m.potm.line ? ` · ${m.potm.line}` : ""}</em></span></div>}
             <div className="fx-award-pair">
               {m.bestBat && <span><small>🏏 Best batter</small><b>{m.bestBat.name}</b><em>{m.bestBat.line}</em></span>}
               {m.bestBowl && <span><small>🎯 Best bowler</small><b>{m.bestBowl.name}</b><em>{m.bestBowl.line}</em></span>}
             </div>
           </div>}<div className="fixture-card-foot"><span>{m.note}</span><button onClick={() => viewMatch(m.id)}>{m.status === "UPCOMING" ? "View squads" : m.status === "LIVE" ? "Live scorecard" : "Scorecard"} <ArrowRight size={14}/></button></div></article>)}</div></>}
-        {tab === "Points table" && <><PageTitle kicker="THE RACE FOR THE FINAL" title="Points table" subtitle="League standings, calculated from every completed match."/><div className="panel full-table"><div className="table-header full-table-head"><span>POS · TEAM</span><span>P</span><span>W</span><span>L</span><span>T</span><span>NRR</span><span>PTS</span></div>{teams.map((team, index) => <div className="standing-row full-standing" key={team.short}><span className="standing-team"><b className={`rank rank-${index + 1}`}>{pad(index + 1)}</b><TeamMark short={team.short} color={team.color} size="md"/><span><b>{team.name}</b><small>{team.captain} · Captain</small></span></span><span>{team.played}</span><span>{team.won}</span><span>{team.lost}</span><span>{team.tied}</span><span className={nrrClass(team.nrr)}>{team.nrr}</span><strong>{team.pts}</strong></div>)}<div className="table-footnote"><span>NRR</span> Net run rate · Rankings update after each completed match</div></div><div className="info-callout"><CircleHelp size={17}/><span><b>How are points calculated?</b> A win earns 2 points, a tie earns 1 point. Teams are ranked by points, then net run rate.</span></div></>}
+        {tab === "Knockouts" && bracketOn && <><PageTitle kicker="ROAD TO THE FINAL" title="Tournament bracket" subtitle="Group standings, then the semi-finals, the final and the champion."/><KnockoutBracket teams={teams} fixtures={fixtures} groups={current?.group_names ?? []} onOpen={viewMatch} format={knockoutFormat(current?.knockout, teams, current?.group_names ?? [])}/></>}
+        {tab === "Points table" && <><PageTitle kicker="THE RACE FOR THE FINAL" title="Points table" subtitle="League standings, calculated from every completed match."/>{(() => {
+          const groups = (current?.group_names ?? []).filter(g => teams.some(t => t.group === g))
+          const sections: [string | null, typeof teams][] = groups.length
+            ? [...groups.map(g => [`Group ${g}`, teams.filter(t => t.group === g)] as [string, typeof teams]), ...(teams.some(t => !t.group || !groups.includes(t.group)) ? [["Not in a group", teams.filter(t => !t.group || !groups.includes(t.group))] as [string, typeof teams]] : [])]
+            : [[null, teams]]
+          return sections.map(([title, list]) => <div className="panel full-table" key={title ?? "all"}>
+            {title && <h3 className="group-title">{title}</h3>}
+            <div className="table-header full-table-head"><span>POS · TEAM</span><span>P</span><span>W</span><span>L</span><span>T</span><span>NRR</span><span>PTS</span></div>
+            {list.map((team, index) => <div className={`standing-row full-standing ${team.qualified ? "qualifies" : ""}`} key={team.short}><span className="standing-team"><b className={`rank rank-${index + 1}`}>{pad(index + 1)}</b><TeamMark short={team.short} color={team.color} size="md"/><span><b>{team.name}{team.qualified && <em className="q-tag" title="Qualified for the knockouts">Q</em>}</b><small>{team.captain} · Captain</small></span></span><span>{team.played}</span><span>{team.won}</span><span>{team.lost}</span><span>{team.tied}</span><span className={nrrClass(team.nrr)}>{team.nrr}</span><strong>{team.pts}</strong></div>)}
+            <div className="table-footnote"><span>NRR</span> Net run rate · Rankings update after each completed match</div>
+          </div>)
+        })()}{bracketOn && <button className="text-link kb-link" onClick={() => setTab("Knockouts")}><Network size={15}/> Tournament bracket — semi-finals and final <ArrowRight size={14}/></button>}<div className="info-callout"><CircleHelp size={17}/><span><b>How are points calculated?</b> A win earns 2 points, a tie earns 1 point. Teams are ranked by points, then net run rate.</span></div></>}
         {tab === "Stats" && <><PageTitle kicker="NUMBERS THAT MATTER" title="Tournament stats" subtitle="The standout performances of the season so far."/><div className="award-grid">
           <article className="award-card award-green"><div className="award-top"><span><Trophy size={16}/> TOP BATTER</span></div>{awards.batter ? <><div className="award-number">{awards.batter.runs}<span> runs</span></div><h3>{awards.batter.name}</h3><p>{awards.batter.team} · {awards.batter.balls} balls</p><div className="award-bottom"><span>Highest score</span><b>{awards.batter.hs}</b><span>Strike rate</span><b>{awards.batter.sr.toFixed(1)}</b></div></> : <p>No runs scored yet.</p>}</article>
           <article className="award-card award-orange"><div className="award-top"><span><Shield size={16}/> TOP BOWLER</span></div>{awards.bowler ? <><div className="award-number">{awards.bowler.wickets}<span> wickets</span></div><h3>{awards.bowler.name}</h3><p>{awards.bowler.team} · {awards.bowler.overs} overs</p><div className="award-bottom"><span>Runs conceded</span><b>{awards.bowler.runs}</b><span>Economy</span><b>{awards.bowler.economy.toFixed(2)}</b></div></> : <p>No overs bowled yet.</p>}</article>
           <article className="award-card award-purple"><div className="award-top"><span><Sparkles size={16}/> ALL-ROUNDER</span></div>{awards.allRounder ? <><div className="award-number">{awards.allRounder.impact}<span> points</span></div><h3>{awards.allRounder.name}</h3><p>{awards.allRounder.team} · impact score</p><div className="award-bottom"><span>Runs</span><b>{awards.allRounder.runs}</b><span>Wickets</span><b>{awards.allRounder.wickets}</b></div></> : <p>No performances yet.</p>}</article>
         </div><div className="panel leaderboard"><div className="panel-head"><div><div className="section-kicker">LEADERBOARD</div><h2>{statTab === "Batting" ? "Most runs" : statTab === "Bowling" ? "Most wickets" : "Most catches"}</h2></div><div className="segmented"><button className={statTab === "Batting" ? "selected" : ""} onClick={() => setStatTab("Batting")}>Batting</button><button className={statTab === "Bowling" ? "selected" : ""} onClick={() => setStatTab("Bowling")}>Bowling</button><button className={statTab === "Fielding" ? "selected" : ""} onClick={() => setStatTab("Fielding")}>Fielding</button></div></div>{currentLeaders.length === 0 && <p className="over-copy">No stats yet — they appear once deliveries are recorded.</p>}{currentLeaders.map((player, i) => { const c = teamOf(player.team)?.color ?? teamColor("", i); return <div className="leader-row" key={player.name + player.team}><span className="leader-pos">0{i + 1}</span><span className="leader-avatar" style={{ backgroundColor: c + "20", color: c }}>{player.name.split(" ").map(s => s[0]).join("")}</span><span className="leader-name"><b>{player.name}</b><small>{player.team}</small></span><span className="leader-sub">{player.sub}</span><strong className="leader-total">{player.value}<small>{leaderUnit}</small></strong><span className="trend"><ArrowUpRight size={14}/>{player.trend}</span></div> })}</div></>}
         {tab === "Teams" && <><PageTitle kicker="MEET THE SQUADS" title={`${teams.length} teams. One trophy.`} subtitle="Get to know the squads competing in this season’s league."/><div className="team-grid">{teams.map((t, i) => <article className="team-card" key={t.short}><div className="team-card-top"><TeamMark short={t.short} color={t.color} size="lg"/><span className="team-position">{i === 0 && t.played > 0 ? <><Crown size={13}/> LEAGUE LEADERS</> : `TEAM ${pad(i + 1)}`}</span></div><h3>{t.name}</h3><span className="team-captain">Captain: {t.captain}</span><div className="team-card-stats"><span><b>{t.players}</b><small>Players</small></span><span><b>{t.played}</b><small>Played</small></span><span><b>{t.pts}</b><small>Points</small></span></div>{(squads[t.name]?.length ?? 0) > 0 && <><button onClick={() => setOpenSquad(openSquad === t.name ? null : t.name)}>{openSquad === t.name ? "Hide squad" : "View squad"} <ChevronDown size={14} style={{ transform: openSquad === t.name ? "rotate(180deg)" : undefined }}/></button>{openSquad === t.name && <ul className="squad-list">{squads[t.name].map(p => <li key={p.name}>{p.name}{p.captain && <em className="tag">C</em>}{p.vice && <em className="tag vc">VC</em>}</li>)}</ul>}</>}</article>)}</div></>}
-        {tab === "Score" && profile && <><PageTitle kicker={isAdmin ? "ADMIN · SCORING" : "REFEREE DESK"} title="Score matches" subtitle={isAdmin ? "Start matches, record every ball, fix mistakes and save results." : "Record every ball of the live matches you referee."}/><ScorePanel profile={profile} onChanged={load} selectedId={scoringMatch} onSelect={setScoringMatch}/></>}
+        {tab === "Score" && profile && <><PageTitle kicker={isAdmin ? "ADMIN · SCORING" : "REFEREE DESK"} title="Score matches" subtitle={isAdmin ? "Start matches, record every ball, fix mistakes and save results." : "Start your matches, then record every ball of the matches you referee."}/><ScorePanel profile={profile} onChanged={load} selectedId={scoringMatch} onSelect={setScoringMatch} tournamentId={tournamentId} tournamentName={current?.name ?? null}/></>}
         {tab === "Admin" && (isAdmin
-          ? <><PageTitle kicker="ADMIN" title="Manage tournament" subtitle="Add teams and players, schedule matches, and give people logins."/><AdminPanel onChanged={load} tournamentId={tournamentId} tournaments={tournaments} onTournamentsChanged={loadTournaments} onSelectTournament={chooseTournament}/></>
+          ? <><PageTitle kicker="ADMIN" title="Manage tournament" subtitle="Add teams and players, schedule matches, and give people logins."/><AdminPanel onChanged={load} tournamentId={tournamentId} tournaments={tournaments} onTournamentsChanged={loadTournaments} onSelectTournament={chooseTournament} bracket={source === "live" ? computeBracket(teams, fixtures, current?.group_names ?? [], current?.knockout) : null}/></>
           : <div className="info-callout"><ShieldCheck size={17}/><span><b>Admins only.</b> Sign in with an admin account to manage the tournament.</span></div>)}
         <footer className="page-footer"><span>© {new Date().getFullYear()} {current?.name ?? "Cricket Tournament"}</span><span>Made for the love of the game <span className="footer-dot">●</span></span><span>{sourceLabel}</span></footer>
       </div>
