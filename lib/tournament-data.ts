@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react"
 import { supabase } from "@/lib/supabase"
 import { creaseAfter } from "@/lib/ball-label"
 import { chosenAwards, oversText, performance, playerLines } from "@/lib/match-awards"
@@ -9,6 +10,8 @@ export type FixtureRow = {
   date: string; day: string; time: string; stage: string; aOvers: string; bOvers: string; aBatting: boolean
   /** Raw stage ("league" | "semi" | "final"), team ids and the winner's name, for the knockout bracket. */
   stageKey?: string; teamAId?: string; teamBId?: string; winner?: string | null
+  /** ISO start time, to show "Delayed" when the time has passed and the match is not started */
+  scheduledAt?: string
   /** Live matches: who is batting / bowling right now (null name = new batter coming in). */
   crease?: { striker: string | null; nonStriker: string | null; bowler: string | null; ballsLeftInOver: number; overDone: boolean } | null
   /** Completed matches: player of the match ("Aathav T", "70* (33) · 1/4"). */
@@ -209,7 +212,7 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
       aBatting: current ? current.batting_team === m.team_a : m.batting_first === m.team_a,
       crease: status === "LIVE" ? creaseFor(m) : null,
       ...(status === "RESULT" ? awardsFor(m) : {}),
-      stageKey: m.stage, teamAId: m.team_a, teamBId: m.team_b, winner,
+      stageKey: m.stage, teamAId: m.team_a, teamBId: m.team_b, winner, scheduledAt: m.scheduled_at,
     }
   })
 
@@ -240,6 +243,17 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
 }
 
 /** Calls onChange whenever a match or delivery changes (requires Realtime on those tables). */
+/** Past its start time but not started yet (no toss): shown as "Delayed" until an admin or referee starts it. */
+export const isDelayed = (status: string, scheduledAt: string | null | undefined, now = Date.now()) =>
+  (status === "UPCOMING" || status === "upcoming") && !!scheduledAt && Date.parse(scheduledAt) <= now
+
+/** Re-renders every `ms` so time-based labels (Delayed) appear without a reload. */
+export function useNow(ms = 30000) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), ms); return () => clearInterval(t) }, [ms])
+  return now
+}
+
 /**
  * Calls fn at most once per `ms`: a burst of changes (a ball + renumbering + result refresh, an undo …)
  * becomes ONE reload instead of several.

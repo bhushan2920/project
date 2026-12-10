@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { coalesce } from "@/lib/tournament-data"
+import { coalesce, isDelayed, useNow } from "@/lib/tournament-data"
 import AwardsStep from "@/components/awards-step"
 import { playerLines, type PlayerLine } from "@/lib/match-awards"
 import Select from "@/components/ui-select"
@@ -110,6 +110,7 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
   const [busy, setBusy] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [allTournaments, setAllTournaments] = useState(false)
+  const now = useNow()
   const scopeId = allTournaments ? null : tournamentId ?? null
 
   // Selections for the next delivery
@@ -420,7 +421,7 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
             <button className="btn-primary" disabled={busy} onClick={() => resolveTie(m, "super_over")}>Play super over</button>
           </div>}
         </div> : <button key={m.id} className="admin-card match-pick" onClick={() => { setSelectedId(m.id); setToss({ toss_winner: m.toss_winner ?? "", batting_first: m.batting_first ?? "" }) }}>
-          <span className={`status ${m.status}`}>{m.status === "live" && <i/>}{m.status.toUpperCase()}</span>
+          {(() => { const d = isDelayed(m.status, m.scheduled_at, now); return <span className={`status ${d ? "delayed" : m.status}`}>{m.status === "live" && <i/>}{d ? "DELAYED" : m.status.toUpperCase()}</span> })()}
           <b>{teamName(m.team_a)} <span>vs</span> {teamName(m.team_b)}</b>
           <small className="muted">{new Date(m.scheduled_at).toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} · {m.overs} overs{m.umpire ? ` · Umpire: ${m.umpire}` : ""}{m.tie_resolution === "super_over" ? " · Super over" : ""}</small>
           <span className="pick-cta">{m.status === "live" ? "Score" : "Start"} →</span>
