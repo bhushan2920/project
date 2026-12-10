@@ -7,7 +7,7 @@ import Select from "@/components/ui-select"
 import ActivityLog from "@/components/activity-log"
 import { Award, CalendarPlus, Check, Network, ChevronDown, Eye, EyeOff, Star, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
 import { supabase } from "@/lib/supabase"
-import { teamColor, type Tournament } from "@/lib/tournament-data"
+import { isDelayed, teamColor, type Tournament } from "@/lib/tournament-data"
 import { useDialog } from "@/components/dialog"
 
 type Team = { id: string; name: string; short_name: string; group_name?: string | null; qualified?: boolean }
@@ -549,7 +549,7 @@ function MatchesSection({ bracket, knockout, onKnockout, tournamentId, teams, pl
         const refs = assignments.filter(a => a.match_id === m.id).map(a => referees.find(r => r.id === a.referee_id)?.name).filter(Boolean)
         return <section className="admin-card match-item" key={m.id}>
           <div className="grow">
-            <div className="match-meta"><span className={`status ${m.status === "completed" ? "result" : m.status}`}>{m.status === "live" && <i/>}{m.status === "completed" ? "RESULT" : m.status.toUpperCase()}</span><span>{formatWhen(m.scheduled_at)}</span><span>{STAGES.find(s => s[0] === m.stage)?.[1]} · {m.overs} ov</span></div>
+            <div className="match-meta">{(() => { const d = isDelayed(m.status, m.scheduled_at); return <span className={`status ${m.status === "completed" ? "result" : d ? "delayed" : m.status}`}>{m.status === "live" && <i/>}{m.status === "completed" ? "RESULT" : d ? "DELAYED" : m.status.toUpperCase()}</span> })()}<span>{formatWhen(m.scheduled_at)}</span><span>{STAGES.find(s => s[0] === m.stage)?.[1]} · {m.overs} ov</span></div>
             <b className="match-title">{teamName(m.team_a)} <span>vs</span> {teamName(m.team_b)}</b>
             <small className="muted">Referees: {refs.length ? refs.join(", ") : "none assigned"}{m.umpire ? ` · Umpire: ${m.umpire}` : ""}{m.tie_resolution === "super_over" ? " · Super over" : m.tie_resolution === "shared" ? " · Points shared" : ""}{m.result_note ? ` · ${m.result_note}` : ""}</small>
             {m.status === "completed" && "player_of_match" in m && <small className={`award-status ${m.player_of_match || m.best_batter || m.best_bowler ? "done" : ""}`}>{(() => {

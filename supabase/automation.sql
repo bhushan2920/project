@@ -1,5 +1,6 @@
 -- ElabAssist Cricket: automation + rules. Run in Supabase SQL Editor. Safe to rerun (rerun after every update of this file).
--- 1) Matches go LIVE automatically at their scheduled time (pg_cron, every minute).
+-- 1) Matches go LIVE only when an admin or the match's referee starts them (toss). Past the scheduled time and
+--    not started yet, the app shows them as DELAYED. (The old automatic start is switched off below.)
 -- 2) When the 2nd innings ends the scorer sees the result and can still undo; the result is saved only when
 --    an admin or the match referee confirms it (finish_match). Deleting a ball that "un-ends" a match reopens it.
 -- 3) Ties: the match is marked "Match tied"; the admin or the match's referee chooses
@@ -116,17 +117,19 @@ for each row execute function public.teams_check_group();
 revoke all on function public.teams_check_group() from public, anon, authenticated;
 
 -- ---------- hidden tournaments: hide their teams, players, matches and balls too ----------
--- Visible = the tournament is public, or the caller is staff (admin or referee).
+-- Visible = the tournament is public, or the caller is an admin, or a referee assigned to one of its matches.
 create or replace function public.tournament_visible(p_tournament_id uuid)
 returns boolean language sql stable security definer set search_path = ''
 as $$ select exists (select 1 from public.tournaments t where t.id = p_tournament_id and t.is_public)
-          or exists (select 1 from public.profiles p where p.id = (select auth.uid())) $$;
+          or public.is_admin()
+          or exists (select 1 from public.match_referees r join public.matches m on m.id = r.match_id
+                     where m.tournament_id = p_tournament_id and r.referee_id = (select auth.uid())) $$;
 revoke all on function public.tournament_visible(uuid) from public;
 grant execute on function public.tournament_visible(uuid) to anon, authenticated;
 
 drop policy if exists tournaments_read_all on public.tournaments;
 create policy tournaments_read_all on public.tournaments for select
-  using (is_public or exists (select 1 from public.profiles p where p.id = (select auth.uid())));
+  using (public.tournament_visible(id));
 drop policy if exists teams_read_all on public.teams;
 create policy teams_read_all on public.teams for select using (public.tournament_visible(tournament_id));
 drop policy if exists matches_read_all on public.matches;
@@ -510,10 +513,17 @@ create trigger matches_lock_toss before update of batting_first, toss_winner on 
 for each row execute function public.matches_lock_toss();
 revoke all on function public.matches_lock_toss() from public, anon, authenticated;
 
--- ---------- auto start at scheduled time ----------
+-- ---------- no automatic start any more ----------
+-- A match goes live only when someone starts it (start_match: toss + batting first). Kept as a no-op so an
+-- old scheduled job calling it does nothing.
 create or replace function public.auto_start_matches()
-returns void language sql security definer set search_path = ''
-as $$ update public.matches set status = 'live' where status = 'upcoming' and scheduled_at <= now() $$;
+returns void language plpgsql security definer set search_path = ''
+as $$ begin end $$;
+-- matches that were switched to live automatically but never started (no toss, no ball) are upcoming again,
+-- so the app shows them as delayed until someone starts them
+update public.matches m set status = 'upcoming'
+  where m.status = 'live' and m.batting_first is null
+    and not exists (select 1 from public.balls b where b.match_id = m.id);
 
 -- ---------- one-time fix: retirements saved earlier as a normal ball ----------
 do $fix$
@@ -752,10 +762,14 @@ grant execute on function public.finish_match(uuid, boolean) to authenticated;
 
 commit;
 
--- pg_cron job (separate from the transaction above). If this errors, enable "pg_cron" under
--- Database > Extensions in the dashboard, then run these two lines again.
-create extension if not exists pg_cron;
-select cron.schedule('auto-start-matches', '* * * * *', $$select public.auto_start_matches()$$);
+-- The automatic start job is no longer used (matches start when the toss is entered). Remove it if it exists.
+-- (two separate steps: cron.job must not even be looked at when pg_cron is not installed)
+do $cron$
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    execute $q$select cron.unschedule(jobid) from cron.job where jobname = 'auto-start-matches'$q$;
+  end if;
+end $cron$;
 
--- Check: should list the job
-select jobname, schedule, active from cron.job where jobname = 'auto-start-matches';
+-- Check: matches waiting to be started (shown as DELAYED once their time has passed)
+select count(*) as not_started_yet from public.matches where status = 'upcoming';

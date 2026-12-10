@@ -5,7 +5,7 @@ import { Award, Download, Share2, X } from "lucide-react"
 import { renderScorecard, shareOrDownload } from "@/lib/scorecard-image"
 import { chosenAwards, oversText, performance, playerLines } from "@/lib/match-awards"
 import { supabase } from "@/lib/supabase"
-import { coalesce, teamColor } from "@/lib/tournament-data"
+import { coalesce, isDelayed, teamColor, useNow } from "@/lib/tournament-data"
 import { ballDescription, ballLabel, creaseAfter } from "@/lib/ball-label"
 
 type Team = { id: string; name: string; short_name: string }
@@ -32,6 +32,7 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
   const [view, setView] = useState<View | null>(null)
   const [innings, setInnings] = useState<Inn | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const now = useNow()
   const [imgBusy, setImgBusy] = useState<null | "share" | "download">(null)
   const [imgMsg, setImgMsg] = useState<string | null>(null)
 
@@ -147,7 +148,8 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
   const overDone = lt.legal % 6 === 0
   const thisOver = overDone ? [] : liveList.filter(b => b.over_no === Math.floor(lt.legal / 6))
   const ballsLeftInOver = overDone ? 6 : 6 - (lt.legal % 6)
-  const status = match.status === "completed" ? "RESULT" : match.status.toUpperCase()
+  const delayed = isDelayed(match.status, match.scheduled_at, now)
+  const status = match.status === "completed" ? "RESULT" : delayed ? "DELAYED" : match.status.toUpperCase()
 
   /** Builds the scorecard image and shares it (phones) or downloads it. */
   const makeImage = async (share: boolean) => {
@@ -180,7 +182,7 @@ export default function MatchCentre({ matchId, onClose }: { matchId: string; onC
       <span className="grow"><b>{t?.name}</b>{match.winner_team_id === id && <small className="mc-win">Winner</small>}</span>
       <span className="mc-score"><strong>{scoreFor(id)}</strong><small>{oversFor(id)}</small></span>
     </div> })}</div>
-    <p className="mc-note">{(match.status === "live" ? null : match.result_note) ?? chaseInfo ?? (match.toss_winner ? `${team(match.toss_winner)?.name} won the toss · ${team(match.batting_first)?.name} bat first` : match.status === "upcoming" ? "Squads below. Scores appear here live once the match starts." : "Match in progress")}</p>
+    <p className="mc-note">{(match.status === "live" ? null : match.result_note) ?? chaseInfo ?? (match.toss_winner ? `${team(match.toss_winner)?.name} won the toss · ${team(match.batting_first)?.name} bat first` : match.status === "upcoming" ? (delayed ? "Delayed — the start time has passed; waiting for the toss." : "Squads below. Scores appear here live once the match starts.") : "Match in progress")}</p>
     {hasSuperOver && Array.from({ length: soCount }, (_, k) => k + 1).filter(k => totals(2 * k + 1).any).map(k => { const a = totals(2 * k + 1), b = totals(2 * k + 2); return <p className="mc-super" key={k}><b>Super over{soCount > 1 ? ` ${k}` : ""}</b> {team(battingIn(2 * k + 1))?.short_name} {a.runs}/{a.wkts} ({ov(a.legal)}) · {team(battingIn(2 * k + 2))?.short_name} {b.any ? `${b.runs}/${b.wkts} (${ov(b.legal)})` : "yet to bat"}{b.any && a.runs === b.runs && k < soCount ? " · tied" : ""}</p> })}
     {inningsOpen && <div className="mc-now">
       <p><b>At the crease:</b> {liveNow.striker ? <span className="mc-striker"><Bat title="On strike"/>{name(liveNow.striker)}*</span> : <em>new batter</em>}{" & "}{liveNow.nonStriker ? name(liveNow.nonStriker) : <em>new batter</em>}{!overDone && liveList.length > 0 && <> · <b>Bowling:</b> {name(liveList[liveList.length - 1].bowler_id)}</>}</p>
