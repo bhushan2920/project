@@ -250,6 +250,37 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     finally { setBusy(false) }
   }
 
+  /* ---------- popups: new batter after a wicket, next bowler after an over ---------- */
+  type BallLike = Omit<Ball, "id">
+  /** Asks who comes in and fills the empty crease spot. "Choose later" leaves it to the dropdowns on the screen. */
+  const askNewBatter = async (o: { striker: string; nonStriker: string; inn: BallLike[]; leaving?: string; title?: string }) => {
+    const slot = !o.striker ? "striker" : !o.nonStriker ? "nonStriker" : null
+    if (!slot) return
+    const atCrease = slot === "striker" ? o.nonStriker : o.striker
+    const out = new Set(o.inn.map(b => b.player_out_id).filter(Boolean) as string[])
+    const options = battingSquad.filter(p => !out.has(p.id) && p.id !== atCrease && p.id !== o.leaving).map(p => ({ value: p.id, label: p.name }))
+    const pick = await dlg.choose({
+      title: o.title ?? "Wicket! Who is the new batter?",
+      message: slot === "striker" ? "The new batter takes strike." : "The new batter goes to the non-striker's end.",
+      label: "New batter", options, confirmLabel: "Send in", cancelLabel: "Choose later", emptyText: "No batters left in the squad.",
+    })
+    if (pick) (slot === "striker" ? setStriker : setNonStriker)(pick)
+  }
+  /** Asks who bowls the next over. The last over's bowler and bowlers at their limit cannot be picked. */
+  const askBowler = async (inn: BallLike[], lastBowler: string | undefined, newOver: boolean) => {
+    const legalBy = (id: string) => inn.filter(b => b.bowler_id === id && isLegal(b)).length
+    const options = fieldingSquad.map(p => {
+      const used = legalBy(p.id), full = used >= bowlerMax, prev = newOver && p.id === lastBowler
+      return { value: p.id, label: p.name, disabled: full || prev, note: `${overs(used)} ov${full ? " · max reached" : prev ? " · bowled last over" : ""}` }
+    })
+    const pick = await dlg.choose({
+      title: newOver ? "Over complete — who bowls next?" : "Who is bowling?",
+      message: newOver ? "The same bowler cannot bowl two overs in a row." : undefined,
+      label: "Bowler", options, confirmLabel: newOver ? "Start over" : "Select", cancelLabel: "Choose later", emptyText: "No bowlers in the fielding squad.",
+    })
+    if (pick) setBowler(pick)
+  }
+
   /* ---------- actions ---------- */
   const record = async (runs: number, retiredOutId?: string) => {
     if (!match || !battingTeam) return
@@ -257,6 +288,9 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     const outPlayer = retiredOutId ?? outId
     // a retirement is not a delivery: it needs the two batters, and reuses the current/last bowler
     const bowlerId = bowler || (retiring ? (lastLegal?.bowler_id ?? inningsBalls[inningsBalls.length - 1]?.bowler_id ?? fieldingSquad[0]?.id ?? "") : "")
+    // a batter or the bowler is missing: ask in a popup (the ball is not recorded; tap the runs again after choosing)
+    if (!retiring && inningsBalls.length > 0 && (!striker || !nonStriker) && (striker || nonStriker)) return askNewBatter({ striker, nonStriker, inn: inningsBalls, title: "Choose the new batter first" })
+    if (!retiring && striker && nonStriker && !bowlerId) return askBowler(inningsBalls, previousOverBowler, !!previousOverBowler)
     if (!striker || !nonStriker || !bowlerId) return setError(retiring ? "Pick both batters first." : "Pick the striker, non-striker and bowler first.")
     if (striker === nonStriker) return setError("Striker and non-striker must be different players.")
     if (!retiring && wicket && !outId) return setError("Choose which batter is out.")
@@ -287,8 +321,17 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     if (retiring) { setRetire(null); setNotice(`${players.find(p => p.id === outPlayer)?.name} retired out — not counted as a ball. Pick the new batter.`) }
     const legalAfter = cur.legal + (isLegal(ball) ? 1 : 0)
     const next = afterBall(ball, legalAfter)
-    setStriker(next.striker); setNonStriker(next.nonStriker); setBowler(retiring ? bowler : next.bowler); resetDraft()
+    const nextBowler = retiring ? bowler : next.bowler
+    setStriker(next.striker); setNonStriker(next.nonStriker); setBowler(nextBowler); resetDraft()
     await loadBalls(match.id); onChanged()
+    // innings still going: ask for the new batter (after a wicket) and the next bowler (after an over)
+    const inn: BallLike[] = [...inningsBalls, ball]
+    const runsNow = inn.reduce((t, b) => t + b.runs_off_bat + b.extra_runs, 0)
+    const wktsNow = inn.filter(b => b.wicket_type).length
+    const ended = legalAfter >= quota || wktsNow >= maxWickets || (target !== null && runsNow >= target)
+    if (ended) return
+    if (!next.striker || !next.nonStriker) await askNewBatter({ striker: next.striker, nonStriker: next.nonStriker, inn, title: retiring ? "Retired out — who is the new batter?" : undefined })
+    if (!nextBowler && legalAfter > 0 && legalAfter % 6 === 0) await askBowler(inn, ball.bowler_id, true)
   }
 
   const confirmRetire = async () => {
@@ -299,9 +342,11 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
       return record(0, retire.who)
     }
     // retired hurt: not out and not a ball, nothing to save; just free the crease (they can return later)
-    if (retire.who === striker) setStriker(""); else setNonStriker("")
+    const left = retire.who
+    if (left === striker) setStriker(""); else setNonStriker("")
     setRetire(null)
-    setNotice(`${name} retired hurt — not out, not a ball. Pick the new batter. ${name} can come back in later.`)
+    setNotice(`${name} retired hurt — not out, not a ball. ${name} can come back in later.`)
+    await askNewBatter({ striker: left === striker ? "" : striker, nonStriker: left === striker ? nonStriker : "", inn: inningsBalls, leaving: left, title: `${name} retired hurt — who comes in?` })
   }
 
   const removeBall = async (b: Ball) => {
