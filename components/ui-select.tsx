@@ -79,7 +79,7 @@ export default function Select({ value, onChange, children, disabled, required, 
   const onKey = (e: React.KeyboardEvent) => {
     if (disabled) return
     if (!open) { if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) { e.preventDefault(); setOpen(true) } return }
-    if (e.key === "Escape" || e.key === "Tab") { setOpen(false); return }
+    if (e.key === "Escape" || e.key === "Tab") { if (e.key === "Escape") e.preventDefault(); setOpen(false); return } // an open menu eats Escape (a dialog around it stays open)
     if (e.key === "ArrowDown") { e.preventDefault(); step(1) }
     else if (e.key === "ArrowUp") { e.preventDefault(); step(-1) }
     else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); const o = options[active]; if (o) choose(o) }
