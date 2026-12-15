@@ -262,7 +262,7 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     const pick = await dlg.choose({
       title: o.title ?? "Wicket! Who is the new batter?",
       message: slot === "striker" ? "The new batter takes strike." : "The new batter goes to the non-striker's end.",
-      label: "New batter", options, confirmLabel: "Send in", cancelLabel: "Choose later", emptyText: "No batters left in the squad.",
+      label: "New batter", placeholder: "Select batter", options, confirmLabel: "Send in", cancelLabel: "Choose later", emptyText: "No batters left in the squad.",
     })
     if (pick) (slot === "striker" ? setStriker : setNonStriker)(pick)
   }
@@ -276,7 +276,7 @@ export default function ScorePanel({ profile, onChanged, selectedId: openId, onS
     const pick = await dlg.choose({
       title: newOver ? "Over complete — who bowls next?" : "Who is bowling?",
       message: newOver ? "The same bowler cannot bowl two overs in a row." : undefined,
-      label: "Bowler", options, confirmLabel: newOver ? "Start over" : "Select", cancelLabel: "Choose later", emptyText: "No bowlers in the fielding squad.",
+      label: "Bowler", placeholder: "Select bowler", options, confirmLabel: newOver ? "Start over" : "Select", cancelLabel: "Choose later", emptyText: "No bowlers in the fielding squad.",
     })
     if (pick) setBowler(pick)
   }

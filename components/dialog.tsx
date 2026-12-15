@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { AlertTriangle, CircleHelp, Info, X } from "lucide-react"
+import Select from "@/components/ui-select"
 
 type Tone = "default" | "danger" | "info"
 type BaseOptions = { title: string; message?: ReactNode; confirmLabel?: string; cancelLabel?: string; tone?: Tone }
@@ -12,7 +13,7 @@ export type PromptOptions = BaseOptions & {
 }
 export type NoticeOptions = { title: string; message?: ReactNode; tone?: Tone; okLabel?: string }
 export type ChoiceOption = { value: string; label: string; note?: string; disabled?: boolean }
-export type ChooseOptions = BaseOptions & { label?: string; options: ChoiceOption[]; emptyText?: string }
+export type ChooseOptions = BaseOptions & { label?: string; placeholder?: string; options: ChoiceOption[]; emptyText?: string }
 
 type Request =
   | { kind: "confirm"; opts: ConfirmOptions; resolve: (v: boolean) => void }
@@ -27,7 +28,7 @@ type DialogApi = {
   prompt: (opts: PromptOptions) => Promise<string | null>
   /** Information the user only needs to acknowledge. */
   notice: (opts: NoticeOptions) => Promise<void>
-  /** Pick one item from a list (tap to select, then confirm). Resolves the value, or null when cancelled. */
+  /** Pick one item from a dropdown, then confirm. Resolves the value, or null when cancelled. */
   choose: (opts: ChooseOptions) => Promise<string | null>
 }
 
@@ -84,7 +85,7 @@ function DialogView({ request, onDone }: { request: Request; onDone: () => void 
       if (v.length < min) { setError(min > 1 ? `Enter at least ${min} characters.` : "This field is required."); inputRef.current?.focus(); return }
       request.resolve(v)
     } else if (request.kind === "choose") {
-      if (!value) { setError(request.opts.options.some(o => !o.disabled) ? "Tap a name to select it." : "Nobody can be selected."); return }
+      if (!value) { setError(request.opts.options.some(o => !o.disabled) ? "Select a name from the list." : "Nobody can be selected."); return }
       request.resolve(value)
     } else if (request.kind === "confirm") request.resolve(true)
     else request.resolve()
@@ -93,7 +94,7 @@ function DialogView({ request, onDone }: { request: Request; onDone: () => void 
 
   useEffect(() => {
     (request.kind === "prompt" ? inputRef.current : okRef.current)?.focus()
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); cancel() } }
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); cancel() } }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -110,17 +111,15 @@ function DialogView({ request, onDone }: { request: Request; onDone: () => void 
         <button type="button" className="dlg-x" onClick={cancel} aria-label="Close"><X size={16}/></button>
       </div>
       {opts.message && <div className="dlg-body">{opts.message}</div>}
-      {request.kind === "choose" && <div className="dlg-field">{request.opts.label && <span>{request.opts.label}</span>}
+      {request.kind === "choose" && <label className="dlg-field">{request.opts.label ?? "Choose"}
         {request.opts.options.length === 0
           ? <span className="dlg-empty">{request.opts.emptyText ?? "No one to choose."}</span>
-          : <div className="dlg-choices" role="radiogroup" aria-label={request.opts.label ?? opts.title}>
-              {request.opts.options.map(o => <button key={o.value} type="button" role="radio" aria-checked={value === o.value} disabled={o.disabled}
-                className={`dlg-choice ${value === o.value ? "on" : ""}`} onClick={() => { setValue(o.value); setError(null) }}>
-                <b>{o.label}</b>{o.note && <small>{o.note}</small>}
-              </button>)}
-            </div>}
+          : <Select value={value} aria-label={request.opts.label ?? opts.title} onChange={e => { setValue(e.target.value); setError(null) }}>
+              <option value="">{request.opts.placeholder ?? "Select"}</option>
+              {request.opts.options.map(o => <option key={o.value} value={o.value} disabled={o.disabled}>{o.note ? `${o.label} · ${o.note}` : o.label}</option>)}
+            </Select>}
         {error && <span className="dlg-error">{error}</span>}
-      </div>}
+      </label>}
       {request.kind === "prompt" && <label className="dlg-field">{request.opts.label ?? "Value"}
         <input ref={inputRef} type={request.opts.inputType ?? "text"} value={value} placeholder={request.opts.placeholder}
           maxLength={request.opts.maxLength} onChange={e => { setValue(e.target.value); setError(null) }} autoComplete="off"/>
