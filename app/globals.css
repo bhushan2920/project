@@ -964,3 +964,14 @@ button.br-slot:hover{background:#eaf3f8;box-shadow:0 3px 10px rgba(21,91,132,.15
 /* delayed: start time passed, not started yet */
 .status.delayed{color:#9a5b00;background:#fff1d6}
 .delayed-tag{display:inline-block;font-size:9px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:#9a5b00;background:#fff1d6;border-radius:4px;padding:1px 5px;margin-right:4px}
+
+/* dialog: pick one player (new batter / next bowler) */
+.dlg-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-height:min(46vh,360px);overflow-y:auto;padding:2px}
+.dlg-choice{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:48px;padding:8px 12px;border:1.5px solid #dfe3dc;border-radius:10px;background:#fff;color:#1d271e;text-align:left;font-size:14px;cursor:pointer}
+.dlg-choice b{font-weight:700;overflow-wrap:anywhere}
+.dlg-choice small{font-size:11px;font-weight:600;color:#7a8078}
+.dlg-choice:hover:not(:disabled){border-color:#197ca4}
+.dlg-choice.on{border-color:#155b84;background:#eaf3f8;box-shadow:inset 0 0 0 1px #155b84}
+.dlg-choice:disabled{opacity:.45;cursor:not-allowed;background:#f5f6f3}
+.dlg-empty{font-weight:500;color:#7a8078}
+@media(max-width:360px){.dlg-choices{grid-template-columns:minmax(0,1fr)}}
