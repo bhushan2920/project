@@ -11,35 +11,15 @@ import { isSupabaseConfigured } from "@/lib/supabase"
 import { signOut, useAuth } from "@/lib/auth"
 import SignInDialog from "@/components/sign-in-dialog"
 import { useDialog } from "@/components/dialog"
-import { fetchTournamentData, fetchTournaments, isDelayed, subscribeToTournament, useNow, teamColor, type FixtureRow, type TeamRow, type Tournament, type TournamentData } from "@/lib/tournament-data"
+import { fetchTournamentData, fetchTournaments, isDelayed, subscribeToTournament, useNow, teamColor, type Tournament, type TournamentData } from "@/lib/tournament-data"
 
 type Tab = "Home" | "Fixtures" | "Points table" | "Knockouts" | "Stats" | "Teams" | "Score" | "Admin"
 type FixtureFilter = "All" | "UPCOMING" | "LIVE" | "RESULT"
 
-// Demo data, shown only when Supabase is not configured or cannot be reached.
-const demoTeams: TeamRow[] = [
-  { name: "eLab Development", short: "ELD", color: "#377c60", captain: "Sagar M", players: 8, played: 3, won: 3, lost: 0, tied: 0, nrr: "+1.82", pts: 6 },
-  { name: "BPHT (Pathkind)", short: "BPH", color: "#bd7748", captain: "Sagar Dahe", players: 8, played: 3, won: 2, lost: 1, tied: 0, nrr: "+0.64", pts: 4 },
-  { name: "Sales", short: "SAL", color: "#7770aa", captain: "Shubham", players: 8, played: 3, won: 2, lost: 1, tied: 0, nrr: "+0.12", pts: 4 },
-  { name: "Interfacing", short: "INT", color: "#468a9a", captain: "Digu", players: 8, played: 3, won: 1, lost: 2, tied: 0, nrr: "−0.31", pts: 2 },
-  { name: "Onboarding/Support", short: "OBS", color: "#ae6571", captain: "Akash R", players: 8, played: 4, won: 1, lost: 3, tied: 0, nrr: "−1.24", pts: 2 },
-]
-const demoFixtures: FixtureRow[] = [
-  { id: "d1", a: "eLab Development", b: "Sales", score: "142/4", chase: "108/7", over: "12.4 / 16 ov", status: "LIVE", note: "Sales need 35 runs from 20 balls", date: "TODAY · 2:30 PM", day: "TODAY", time: "2:30 PM", stage: "League", aOvers: "16.0", bOvers: "12.4", aBatting: false },
-  { id: "d2", a: "BPHT (Pathkind)", b: "Interfacing", score: "—", chase: "—", over: "League · 16 overs", status: "UPCOMING", note: "League · 16 overs", date: "TODAY · 4:00 PM", day: "TODAY", time: "4:00 PM", stage: "League", aOvers: "0.0", bOvers: "0.0", aBatting: true },
-  { id: "d3", a: "Interfacing", b: "eLab Development", score: "—", chase: "—", over: "League · 16 overs", status: "UPCOMING", note: "League · 16 overs", date: "FRI, 19 DEC · 2:00 PM", day: "19", time: "DEC", stage: "League", aOvers: "0.0", bOvers: "0.0", aBatting: true },
-  { id: "d4", a: "Sales", b: "Onboarding/Support", score: "126/6", chase: "109/8", over: "16 / 16 ov", status: "RESULT", note: "Sales won by 17 runs", date: "YESTERDAY", day: "", time: "", stage: "League", aOvers: "16.0", bOvers: "16.0", aBatting: false },
-]
-const demoData: TournamentData = {
-  teams: demoTeams, fixtures: demoFixtures, totalPlayers: 40, squads: {},
-  fielders: [{ name: "Kalyan", team: "eLab Development", value: "4", sub: "40 fielding pts", trend: "Impact 88" }],
-  batters: [{ name: "Sagar M", team: "eLab Development", value: "216", sub: "128 balls · HS 94", trend: "SR 168.7" }, { name: "Shubham", team: "BPHT (Pathkind)", value: "184", sub: "120 balls · HS 71", trend: "SR 153.3" }, { name: "Aditya", team: "Sales", value: "169", sub: "115 balls · HS 63", trend: "SR 147.0" }],
-  bowlers: [{ name: "Bhushan", team: "eLab Development", value: "8", sub: "12.0 overs · Econ 5.20", trend: "62 runs" }, { name: "Akshay M", team: "Interfacing", value: "7", sub: "12.0 overs · Econ 5.80", trend: "70 runs" }, { name: "Amol", team: "Sales", value: "6", sub: "10.0 overs · Econ 6.10", trend: "61 runs" }],
-  awards: {
-    batter: { name: "Sagar M", team: "eLab Development", runs: 216, hs: 94, sr: 168.7, balls: 128 },
-    bowler: { name: "Bhushan", team: "eLab Development", wickets: 8, overs: "12.0", economy: 5.2, runs: 62 },
-    allRounder: { name: "Sagar M", team: "eLab Development", impact: 286, runs: 216, wickets: 2 },
-  },
+// Nothing is shown until real data arrives from Supabase (no sample data).
+const emptyData: TournamentData = {
+  teams: [], fixtures: [], batters: [], bowlers: [], fielders: [], squads: {}, totalPlayers: 0,
+  awards: { batter: null, bowler: null, allRounder: null },
 }
 
 function TeamMark({ short, color, size = "md" }: { short: string; color: string; size?: "sm" | "md" | "lg" }) {
@@ -57,8 +37,8 @@ export default function TournamentDashboard() {
   const [mobileMenu, setMobileMenu] = useState(false)
   const [statTab, setStatTab] = useState("Batting")
   const [fixtureFilter, setFixtureFilter] = useState<FixtureFilter>("All")
-  const [data, setData] = useState<TournamentData>(demoData)
-  const [source, setSource] = useState<"loading" | "live" | "demo">(isSupabaseConfigured ? "loading" : "demo")
+  const [data, setData] = useState<TournamentData>(emptyData)
+  const [source, setSource] = useState<"loading" | "live" | "error">(isSupabaseConfigured ? "loading" : "error")
   const [loadError, setLoadError] = useState<string | null>(null)
   const dlg = useDialog()
   const [showSignIn, setShowSignIn] = useState(false)
@@ -137,7 +117,7 @@ export default function TournamentDashboard() {
       if (seq !== loadSeq.current) return
       console.error("Supabase load failed:", e)
       setLoadError(e instanceof Error ? e.message : String(e))
-      setSource(s => (s === "live" ? s : "demo"))
+      setSource(s => (s === "live" ? s : "error"))
     }
   }, [tournamentId, tournamentsReady])
   // one coalesced refresh for data + the tournaments list (names, visibility, groups, bracket switch)
@@ -164,7 +144,7 @@ export default function TournamentDashboard() {
     : nav.filter(n => n.label !== "Knockouts")
   const currentLeaders = statTab === "Batting" ? batters : statTab === "Bowling" ? bowlers : fielders
   const leaderUnit = statTab === "Batting" ? "runs" : statTab === "Bowling" ? "wkts" : "catches"
-  const sourceLabel = source === "live" ? "Live data" : source === "loading" ? "Connecting…" : "Demo data"
+  const sourceLabel = source === "live" ? "Live data" : source === "loading" ? "Connecting…" : "Offline"
 
   return <div className="app-shell">
     <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
@@ -181,7 +161,7 @@ export default function TournamentDashboard() {
     <main className="main-area">
       <header className="topbar"><div className="topbar-start"><button className="mobile-menu-btn" onClick={() => setMobileMenu(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="crumb">Tournament <ChevronRight size={14}/> <b>{tab}</b></div></div><div className="top-actions"><span className="season-chip" title={loadError ?? undefined}><span/> {sourceLabel}</span><button className="icon-button" aria-label="Search" onClick={() => setTab("Fixtures")}><Search size={17}/></button>{session ? <button className="login-button" onClick={() => signOut()} title={`${roleLabel} · Sign out`}><span className="login-role">{roleLabel} · </span>Sign out <LogOut size={14}/></button> : <button className="login-button" onClick={() => setShowSignIn(true)}>Sign in <ArrowRight size={14}/></button>}</div></header>
       <div className="content-wrap">
-        {source === "demo" && <div className="demo-warning"><CircleHelp size={16}/><span>{isSupabaseConfigured ? `Could not load from Supabase (${loadError ?? "unknown error"}). Showing demo data.` : "Supabase is not configured. Showing demo data — add keys to .env.local."}</span></div>}
+        {source === "error" && <div className="demo-warning"><CircleHelp size={16}/><span>{isSupabaseConfigured ? `Could not load tournament data (${loadError ?? "unknown error"}). Check your internet connection.` : "Supabase is not configured — add keys to .env.local."}</span>{isSupabaseConfigured && <button className="text-link" onClick={() => { loadTournaments(); load() }}>Retry</button>}</div>}
         {isAdmin && current?.is_public === false && <div className="demo-warning"><EyeOff size={16}/><span><b>{current.name}</b> is hidden — only admins can see it. Make it visible in Manage tournament → Tournaments.</span></div>}
         {tab === "Home" && <>
           <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> {current?.status === "completed" ? "FINAL STANDINGS" : "TOURNAMENT"}</div><h1 className="home-title">{current?.logo_url && <img src={current.logo_url} alt="" className="home-logo"/>}<span className="home-name">{current?.name ?? "Cricket Tournament"}</span></h1><p>{current ? `${current.season ? `Season ${current.season} · ` : ""}${current.status === "completed" ? "Completed" : current.status === "upcoming" ? "Starting soon" : "Fixtures, live scores, points table and player stats."}` : "Fixtures, live scores, points table and player stats."}</p></div><button className="outline-button" onClick={() => setTab("Fixtures")}><CalendarDays size={15}/> View fixtures</button></div>
