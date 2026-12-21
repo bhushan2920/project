@@ -95,6 +95,9 @@ export async function fetchTournaments(): Promise<Tournament[]> {
   return res.data as Tournament[]
 }
 
+/** How many players each Stats leaderboard lists (batting, bowling, fielding). */
+const TOP_PLAYERS = 10
+
 /** Everything the dashboard shows, limited to one tournament (or everything when tournamentId is null). */
 export async function fetchTournamentData(tournamentId: string | null = null): Promise<TournamentData> {
   if (!supabase) throw new Error("Supabase is not configured")
@@ -110,10 +113,10 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
       supabase!.from("players").select("id,team_id,name,is_captain,is_vice_captain").order("name"),
       s(supabase!.from("matches").select("*").order("scheduled_at")),
       s(supabase!.from("innings_totals").select("*")),
-      s(supabase!.from("batting_stats").select("*").gt("runs", 0).order("runs", { ascending: false }).limit(3)),
-      s(supabase!.from("bowling_stats").select("*").gt("legal_balls", 0).order("wickets", { ascending: false }).order("economy").limit(3)),
+      s(supabase!.from("batting_stats").select("*").gt("runs", 0).order("runs", { ascending: false }).order("strike_rate", { ascending: false }).limit(TOP_PLAYERS)),
+      s(supabase!.from("bowling_stats").select("*").gt("wickets", 0).order("wickets", { ascending: false }).order("economy").limit(TOP_PLAYERS)),
       s(supabase!.from("all_rounder_stats").select("*").gt("impact_score", 0).order("impact_score", { ascending: false }).limit(1)),
-      s(supabase!.from("all_rounder_stats").select("player_name,team_name,catches,impact_score").gt("catches", 0).order("catches", { ascending: false }).order("impact_score", { ascending: false }).limit(5)),
+      s(supabase!.from("all_rounder_stats").select("player_name,team_name,catches,impact_score").gt("catches", 0).order("catches", { ascending: false }).order("impact_score", { ascending: false }).limit(TOP_PLAYERS)),
     ])
   }
   let results = await load(true)
