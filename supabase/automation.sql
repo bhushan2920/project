@@ -98,6 +98,10 @@ alter table public.tournaments add column if not exists show_bracket boolean not
 alter table public.tournaments add column if not exists knockout text not null default 'auto';
 alter table public.tournaments drop constraint if exists tournaments_knockout_check;
 alter table public.tournaments add constraint tournaments_knockout_check check (knockout in ('auto','semis','final'));
+-- tournament awards on the Stats page: empty = the leaderboard leader; an admin can pick someone instead
+alter table public.tournaments add column if not exists award_batter uuid references public.players(id) on delete set null;
+alter table public.tournaments add column if not exists award_bowler uuid references public.players(id) on delete set null;
+alter table public.tournaments add column if not exists award_all_rounder uuid references public.players(id) on delete set null;
 alter table public.teams add column if not exists group_name text;
 -- "Q" (qualified for the knockouts) is shown only when an admin marks the team
 alter table public.teams add column if not exists qualified boolean not null default false;

@@ -27,7 +27,7 @@ export type Awards = {
   allRounder: { name: string; team: string; impact: number; runs: number; wickets: number } | null
 }
 export type SquadPlayer = { name: string; captain: boolean; vice: boolean }
-export type TournamentData = { teams: TeamRow[]; fixtures: FixtureRow[]; batters: LeaderRow[]; bowlers: LeaderRow[]; fielders: LeaderRow[]; squads: Record<string, SquadPlayer[]>; awards: Awards; totalPlayers: number }
+export type TournamentData = { teams: TeamRow[]; fixtures: FixtureRow[]; batters: LeaderRow[]; bowlers: LeaderRow[]; fielders: LeaderRow[]; allRounders: LeaderRow[]; squads: Record<string, SquadPlayer[]>; awards: Awards; totalPlayers: number }
 
 const TEAM_COLORS: Record<string, string> = { ELD: "#377c60", BPH: "#bd7748", SAL: "#7770aa", INT: "#468a9a", OBS: "#ae6571" }
 const FALLBACK_COLORS = ["#377c60", "#bd7748", "#7770aa", "#468a9a", "#ae6571", "#8a7a3c"]
@@ -115,7 +115,7 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
       s(supabase!.from("innings_totals").select("*")),
       s(supabase!.from("batting_stats").select("*").gt("runs", 0).order("runs", { ascending: false }).order("strike_rate", { ascending: false }).limit(TOP_PLAYERS)),
       s(supabase!.from("bowling_stats").select("*").gt("wickets", 0).order("wickets", { ascending: false }).order("economy").limit(TOP_PLAYERS)),
-      s(supabase!.from("all_rounder_stats").select("*").gt("impact_score", 0).order("impact_score", { ascending: false }).limit(1)),
+      s(supabase!.from("all_rounder_stats").select("*").gt("impact_score", 0).order("impact_score", { ascending: false }).order("runs", { ascending: false }).limit(TOP_PLAYERS)),
       s(supabase!.from("all_rounder_stats").select("player_name,team_name,catches,impact_score").gt("catches", 0).order("catches", { ascending: false }).order("impact_score", { ascending: false }).limit(TOP_PLAYERS)),
     ])
   }
@@ -227,7 +227,18 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
     name: r.player_name, team: r.team_name, value: String(r.wickets),
     sub: `${formatOvers(r.legal_balls)} overs · Econ ${Number(r.economy).toFixed(2)}`, trend: `${r.runs_conceded} runs`,
   }))
-  const bt = battingRes.data![0], bw = bowlingRes.data![0], ar = allRes.data![0]
+  // awards the admin chose for this tournament (empty = the leaderboard leader)
+  const chosen = await chosenTournamentAwards(tournamentId)
+  const pick = async (view: string, id: string | null, top: any) => {
+    if (!id) return top
+    const { data } = await supabase!.from(view).select("*").eq("player_id", id).limit(1)
+    return data?.[0] ?? top
+  }
+  const [bt, bw, ar] = await Promise.all([
+    pick("batting_stats", chosen.batter, battingRes.data![0]),
+    pick("bowling_stats", chosen.bowler, bowlingRes.data![0]),
+    pick("all_rounder_stats", chosen.allRounder, allRes.data![0]),
+  ])
   const awards: Awards = {
     batter: bt ? { name: bt.player_name, team: bt.team_name, runs: bt.runs, hs: bt.highest_score, sr: Number(bt.strike_rate), balls: bt.balls_faced } : null,
     bowler: bw ? { name: bw.player_name, team: bw.team_name, wickets: bw.wickets, overs: formatOvers(bw.legal_balls), economy: Number(bw.economy), runs: bw.runs_conceded } : null,
@@ -237,12 +248,28 @@ export async function fetchTournamentData(tournamentId: string | null = null): P
   const fielders: LeaderRow[] = catchRes.data!.map((r: any) => ({
     name: r.player_name, team: r.team_name, value: String(r.catches), sub: `${r.catches * 10} fielding pts`, trend: `Impact ${r.impact_score}`,
   }))
+  // impact score = runs + 25 per wicket + 10 per catch (all_rounder_stats view)
+  const allRounders: LeaderRow[] = allRes.data!.map((r: any) => ({
+    name: r.player_name, team: r.team_name, value: String(r.impact_score),
+    sub: `Bat ${r.runs} · Bowl ${r.wickets * 25} · Field ${r.catches * 10} pts`, trend: `${r.runs}R · ${r.wickets}W · ${r.catches}C`,
+  }))
   const squads: Record<string, SquadPlayer[]> = {}
   for (const t of teamsRes.data!) squads[t.name] = players.filter((p: any) => p.team_id === t.id)
     .map((p: any) => ({ name: p.name, captain: p.is_captain, vice: p.is_vice_captain }))
     .sort((a, b) => Number(b.captain) - Number(a.captain) || Number(b.vice) - Number(a.vice))
 
-  return { teams, fixtures, batters, bowlers, fielders, squads, awards, totalPlayers: players.length }
+  return { teams, fixtures, batters, bowlers, fielders, allRounders, squads, awards, totalPlayers: players.length }
+}
+
+export type ChosenAwards = { batter: string | null; bowler: string | null; allRounder: string | null }
+
+/** Tournament awards picked by an admin (player ids). All null when none are picked or the columns are not there yet. */
+export async function chosenTournamentAwards(tournamentId: string | null): Promise<ChosenAwards & { missing?: boolean }> {
+  const none = { batter: null, bowler: null, allRounder: null }
+  if (!supabase || !tournamentId) return none
+  const { data, error } = await supabase.from("tournaments").select("award_batter,award_bowler,award_all_rounder").eq("id", tournamentId).maybeSingle()
+  if (error) return { ...none, missing: /award_/.test(error.message) }
+  return { batter: data?.award_batter ?? null, bowler: data?.award_bowler ?? null, allRounder: data?.award_all_rounder ?? null }
 }
 
 /** Calls onChange whenever a match or delivery changes (requires Realtime on those tables). */
