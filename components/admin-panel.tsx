@@ -5,6 +5,7 @@ import type { Bracket } from "@/lib/knockout"
 import { battingText, bowlingText, performance, playerLines, rankBatters, rankBowlers, rankForPotm, type AwardBall, type PlayerLine } from "@/lib/match-awards"
 import Select from "@/components/ui-select"
 import ActivityLog from "@/components/activity-log"
+import TournamentAwards from "@/components/tournament-awards"
 import { Award, CalendarPlus, Check, Network, ChevronDown, Eye, EyeOff, Star, KeyRound, Pencil, Plus, Trash2, Trophy, UserPlus, Users, X } from "lucide-react"
 import { supabase } from "@/lib/supabase"
 import { isDelayed, teamColor, type Tournament } from "@/lib/tournament-data"
@@ -108,6 +109,7 @@ export default function AdminPanel({ onChanged, tournamentId, tournaments, onTou
     </div>
     {message && <div className={`admin-msg ${message.kind}`}><span>{message.text}</span><button onClick={() => setMessage(null)} aria-label="Dismiss"><X size={14}/></button></div>}
     {section === "Tournaments" && <TournamentsSection tournaments={tournaments} currentId={tournamentId} busy={busy} run={run} setBusy={setBusy} setMessage={setMessage} onTournamentsChanged={onTournamentsChanged} onSelect={onSelectTournament}/>}
+    {section === "Tournaments" && current && <TournamentAwards key={current.id} tournamentId={current.id} name={current.name} onSaved={onChanged}/>}
     {section === "Teams" && <TeamsSection teams={teams} players={players} busy={busy || (tournaments.length > 0 && !tournamentId)} run={run} tournamentId={tournamentId}
       groups={current?.group_names ?? null} onGroupsChanged={async () => { await onTournamentsChanged(); await load(); onChanged() }}/>}
     {section === "Matches" && <MatchesSection bracket={bracket ?? null} knockout={current?.knockout ?? (current && "knockout" in current ? "auto" : undefined)}
